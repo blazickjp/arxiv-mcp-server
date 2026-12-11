@@ -70,6 +70,23 @@ def test_storage_path_platform_compatibility(mock_resolve, mock_mkdir):
             mock_mkdir.assert_called_once_with(parents=True, exist_ok=True)
 
 
+def test_storage_path_expands_home_relative_argument(tmp_path, monkeypatch):
+    """A client can pass a literal tilde without invoking a shell."""
+    home = tmp_path / "home"
+    cwd = tmp_path / "client"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(sys, "argv", ["program", "--storage-path", "~/papers"])
+
+    expected = home / "papers"
+    assert Settings().STORAGE_PATH == expected.resolve()
+    assert expected.is_dir()
+    assert not (cwd / "~").exists()
+
+
 def test_storage_path_creates_missing_directory():
     """Test that directories are actually created for the storage path."""
     import tempfile
