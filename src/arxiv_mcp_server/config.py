@@ -241,7 +241,7 @@ class Settings(BaseSettings):
         # Try to resolve the path
         try:
             path = Path(args[storage_path_index + 1])
-            return path.resolve()
+            return path.expanduser().resolve()
         except (TypeError, ValueError) as e:
             # TypeError: If the path argument is not string-like
             # ValueError: If the path string is malformed
