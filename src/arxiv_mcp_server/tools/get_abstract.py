@@ -10,6 +10,7 @@ from mcp.types import ToolAnnotations
 from .arxiv_ids import parse_arxiv_id
 from .content import CONTENT_WARNING
 from .search import (
+    _arxiv_atom_entries,
     _rate_limited_get,
     ARXIV_API_URL,
     _rate_limited_response,
@@ -89,7 +90,7 @@ async def handle_get_abstract(arguments: Dict[str, Any]) -> List[types.TextConte
             "arxiv": "http://arxiv.org/schemas/atom",
         }
 
-        entries = root.findall("atom:entry", ns)
+        entries = _arxiv_atom_entries(root)
         if not entries:
             return [
                 types.TextContent(

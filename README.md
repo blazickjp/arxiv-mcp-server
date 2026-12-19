@@ -261,6 +261,7 @@ Physics & other: `quant-ph`, `eess.SP`, `eess.AS`, `physics.data-an`
 - `abstract_mode`: `snippet` (default, ~280 chars, marked `… [truncated]` when cut), `full` (complete abstract), or `none` (omit abstracts). Other metadata (title, authors, categories, dates, URLs) is always returned.
 - Responses report `total_results` (corpus hits), `returned`, `has_more`, `start`, `next_start`, and `abstract_mode`
 - Pass `start=next_start` with the same `abstract_mode` for the next page
+- If arXiv sends an error entry or a non-Atom response, the search fails and `check_alerts` keeps its previous check time.
 - arXiv enforces ~3 seconds between requests (handled server-side); on rate-limit errors wait ~60s
 
 ### Search and inspect a paper

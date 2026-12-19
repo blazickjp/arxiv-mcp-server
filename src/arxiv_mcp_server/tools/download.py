@@ -35,7 +35,7 @@ from .list_papers import resolve_stored_stem
 from .list_papers import save_paper_metadata
 from .search import (
     ARXIV_API_URL,
-    ARXIV_NS,
+    _arxiv_atom_entries,
     _rate_limited_get,
     _rate_limited_response,
 )
@@ -987,7 +987,7 @@ async def _paper_exists_on_arxiv(
             f"The arXiv API may be slow or overloaded. Please retry shortly."
         )
     root = ET.fromstring(response.text)
-    return bool(root.findall("atom:entry", ARXIV_NS))
+    return bool(_arxiv_atom_entries(root))
 
 
 def _download_arxiv_pdf_to_path(
@@ -1484,11 +1484,11 @@ def _fetch_arxiv_metadata(
                 "arxiv": "http://arxiv.org/schemas/atom",
             }
 
-            # Find first entry element
-            entry = root.find("atom:entry", ns)
-            if entry is None:
+            entries = _arxiv_atom_entries(root)
+            if not entries:
                 logger.info(f"No metadata entries found for {paper_id}")
                 return None
+            entry = entries[0]
 
             # Extract metadata fields
             def get_text(elem, path):

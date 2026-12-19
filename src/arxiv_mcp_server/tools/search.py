@@ -438,6 +438,26 @@ def _build_search_response(
     return response
 
 
+def _arxiv_atom_entries(root: ET.Element) -> list[ET.Element]:
+    """Keep arXiv API errors distinct from valid empty result sets."""
+    if root.tag != f"{{{ARXIV_NS['atom']}}}feed":
+        raise ValueError("Expected an Atom feed from the arXiv API")
+
+    entries = root.findall("atom:entry", ARXIV_NS)
+    for entry in entries:
+        # The API represents errors as entries (manual §3.4). Never echo
+        # the remote summary or URL in a tool error.
+        entry_id = entry.findtext("atom:id", "", ARXIV_NS).strip()
+        if entry_id.partition("#")[0] in (
+            "http://arxiv.org/api/errors",
+            "https://arxiv.org/api/errors",
+        ):
+            raise ValueError(
+                "arXiv API returned an error. Check the query or paper IDs."
+            )
+    return entries
+
+
 def _parse_arxiv_atom_response(xml_text: str) -> List[Dict[str, Any]]:
     """Parse arXiv Atom XML response into paper dictionaries."""
     results = []
@@ -445,7 +465,7 @@ def _parse_arxiv_atom_response(xml_text: str) -> List[Dict[str, Any]]:
     try:
         root = ET.fromstring(xml_text)
 
-        for entry in root.findall("atom:entry", ARXIV_NS):
+        for entry in _arxiv_atom_entries(root):
             # Extract paper ID from the id URL
             id_elem = entry.find("atom:id", ARXIV_NS)
             if id_elem is None or id_elem.text is None:
