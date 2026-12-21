@@ -1695,6 +1695,46 @@ def test_switch_table_number_rejection():
     assert len(sections) == 4
 
 
+@pytest.mark.parametrize("title", ["Scaling up to GPT-3 175B", "Results on BERT 110M"])
+def test_split_heading_with_model_size(title):
+    """LoRA §5.5 has a parameter count in the title (#286)."""
+    md = (
+        "5\nExperiments\n\n5.4\nBaselines\n\nBaseline results.\n\n"
+        f"5.5\n{title}\n\nLarge model results.\n\n6\nRelated Work\n"
+    )
+    sections = parse_markdown_sections(md)
+    assert [(s.level, s.title) for s in sections] == [
+        (1, "Experiments"),
+        (2, "Baselines"),
+        (2, title),
+        (1, "Related Work"),
+    ]
+    assert sections[1].end == sections[2].start
+    assert md[sections[2].start : sections[2].end].strip() == (
+        f"5.5\n{title}\n\nLarge model results."
+    )
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "GPT-3 175B",
+        "BERT 110M",
+        "Llama-3.1-405B",
+        "Mixtral 8x7B",
+        "GPT-3 13B to GPT-3 175B",
+        "Accuracy for GPT-3 175B 84.2",
+    ],
+)
+def test_split_model_labels_stay_in_table(label):
+    md = f"5\nExperiments\n\n5.4\nBaselines\n\n5.5\n{label}\n\n6\nRelated Work\n"
+    assert [s.title for s in parse_markdown_sections(md)] == [
+        "Experiments",
+        "Baselines",
+        "Related Work",
+    ]
+
+
 def test_lora_table_row_rejection():
     """Regression #284 round 3/4: LoRA 5.2 is a REAL heading, not a table row."""
     from tests.fixtures.paper_outlines import LORA_EXCERPT

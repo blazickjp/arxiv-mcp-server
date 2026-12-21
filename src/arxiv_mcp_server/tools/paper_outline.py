@@ -299,8 +299,17 @@ def _title_looks_like_heading(
         # Pattern 1: NxM (expert notation like 8x7B)
         if re.search(r"\d+x\d+[BM]?", title, re.IGNORECASE):
             return False
-        # Pattern 2: Ends with B or M (parameter count like 405B, 7B)
-        if re.search(r"\d+[BM]\b", title):
+        # Pattern 2: Reject model labels like "GPT-3 175B", but keep split
+        # headings like "Scaling up to GPT-3 175B" (#286). Only allow a
+        # single count at the end, after a preposition and a model name.
+        size = re.search(r"\d+[BM]\b", title)
+        if size and not (
+            allow_sentence_case
+            and size.end() == len(title)
+            and re.search(
+                r"\s(?:to|on|for|with)\s+[A-Za-z]\S*\s+$", title[: size.start()]
+            )
+        ):
             return False
         # Pattern 3: Name-digits.digits pattern (like "Phi-3.5", "GPT-4.5", "Claude-3.5")
         if re.search(r"[A-Z][a-z]*-\d+\.\d+", title):
