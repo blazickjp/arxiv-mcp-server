@@ -225,6 +225,20 @@ def test_parse_arxiv_atom_response():
     assert paper["resource_uri"] == "arxiv://2301.00001"
 
 
+@pytest.mark.parametrize("version", ["", "v1", "v12"])
+def test_parse_arxiv_atom_response_keeps_v_in_archive_name(version):
+    """solv-int contains a "v" that is not a version suffix."""
+    xml = f"""<feed xmlns="http://www.w3.org/2005/Atom">
+        <entry><id>http://arxiv.org/abs/solv-int/9901001{version}</id></entry>
+    </feed>"""
+
+    paper = _parse_arxiv_atom_response(xml)[0]
+
+    assert paper["id"] == "solv-int/9901001"
+    assert paper["versioned_id"] == f"solv-int/9901001{version}"
+    assert paper["resource_uri"] == "arxiv://solv-int/9901001"
+
+
 @pytest.mark.asyncio
 async def test_raw_arxiv_search_builds_correct_url():
     """Test that raw search builds correct URL with date filters."""

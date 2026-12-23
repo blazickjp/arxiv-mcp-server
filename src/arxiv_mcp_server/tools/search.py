@@ -17,6 +17,7 @@ from ..arxiv_api import (
     ArxivRateLimitError,
     retry_with_backoff,
 )
+from .arxiv_ids import bare_arxiv_id
 from .content import CONTENT_WARNING
 
 logger = logging.getLogger("arxiv-mcp-server")
@@ -454,7 +455,7 @@ def _parse_arxiv_atom_response(xml_text: str) -> List[Dict[str, Any]]:
             # ID format: http://arxiv.org/abs/XXXX.XXXXX or http://arxiv.org/abs/category/XXXXXXX
             paper_id = id_elem.text.split("/abs/")[-1]
             # Remove version suffix for short ID
-            short_id = paper_id.split("v")[0] if "v" in paper_id else paper_id
+            short_id = bare_arxiv_id(paper_id)
 
             # Title
             title_elem = entry.find("atom:title", ARXIV_NS)
