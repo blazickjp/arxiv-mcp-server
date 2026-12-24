@@ -9,6 +9,8 @@ import json
 import logging
 from typing import Any, Dict, List
 
+import jsonschema
+
 import mcp.types as types
 import uvicorn
 from mcp.server import NotificationOptions, Server
@@ -61,11 +63,24 @@ from .tools import (
 from .prompts.handlers import list_prompts as handler_list_prompts
 from .prompts.handlers import get_prompt as handler_get_prompt
 from .tools.download import shutdown_background_tasks
+from .protocol_compat import wrap_streams
 
 settings = Settings()
 logger = logging.getLogger("arxiv-mcp-server")
 logger.setLevel(logging.INFO)
 server = Server(settings.APP_NAME)
+
+# mcp 1.x answers unknown JSON-RPC methods with -32602; answer -32601 on every
+# transport by filtering the streams before the SDK validates requests (#309).
+_sdk_run = server.run
+
+
+async def _run_with_protocol_compat(read_stream, write_stream, *args, **kwargs):
+    async with wrap_streams(read_stream, write_stream) as (read, write):
+        await _sdk_run(read, write, *args, **kwargs)
+
+
+server.run = _run_with_protocol_compat
 
 
 @server.list_prompts()
@@ -124,11 +139,43 @@ def _tool_error_message(result: List[types.TextContent]) -> str | None:
     return None
 
 
-@server.call_tool()
-async def call_tool(name: str, arguments: Dict[str, Any]) -> List[types.TextContent]:
+def _validation_error_message(error: jsonschema.ValidationError) -> str:
+    """Format schema validation errors with the argument name when available."""
+    path = ".".join(str(part) for part in error.absolute_path)
+    if path:
+        return f"Input validation error: argument '{path}': {error.message}"
+    return f"Input validation error: {error.message}"
+
+
+async def _tool_input_schema(name: str) -> Dict[str, Any] | None:
+    """Return the registered input schema for a tool, if known."""
+    for tool in await list_tools():
+        if tool.name == name:
+            return tool.inputSchema
+    return None
+
+
+@server.call_tool(validate_input=False)
+async def call_tool(
+    name: str, arguments: Dict[str, Any]
+) -> List[types.TextContent] | types.CallToolResult:
     """Handle tool calls for arXiv research functionality."""
     logger.debug(f"Calling tool {name} with arguments {arguments}")
     try:
+        schema = await _tool_input_schema(name)
+        if schema is not None:
+            try:
+                jsonschema.validate(instance=arguments, schema=schema)
+            except jsonschema.ValidationError as e:
+                return types.CallToolResult(
+                    content=[
+                        types.TextContent(
+                            type="text", text=_validation_error_message(e)
+                        )
+                    ],
+                    isError=True,
+                )
+
         if name == "search_papers":
             result = await handle_search(arguments)
         elif name == "download_paper":
