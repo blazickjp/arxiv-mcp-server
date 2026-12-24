@@ -77,7 +77,7 @@ def test_manifest_parameters_use_packed_command_and_default(tmp_path, monkeypatc
         "-m",
         "arxiv_mcp_server",
         "--storage-path",
-        str(home / ".arxiv-mcp-server" / "papers"),
+        f"{home}/.arxiv-mcp-server/papers",
     ]
     assert (
         params.env["PYTHONPATH"]
