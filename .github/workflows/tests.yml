@@ -16,7 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Pin the supported Apple Silicon image to avoid latest-image drift.
+        os: [ubuntu-latest, windows-latest, macos-15]
 
     runs-on: ${{ matrix.os }}
 
@@ -75,3 +76,37 @@ jobs:
         run: |
           docker run --rm --entrypoint python arxiv-mcp-server:ci -c \
             "import importlib.metadata; print(importlib.metadata.version('arxiv-mcp-server'))"
+
+  mcpb-release-candidate:
+    # Validate exact macOS release artifacts before publication, without write access.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.head_ref, 'release-candidate')
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@v9.0.0
+        with:
+          version: "0.11.30"
+          enable-cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Build the release candidate bundle
+        run: bash scripts/build-mcpb.sh
+      - name: Exercise the actual packed candidate over MCP
+        env:
+          PYTHONPATH: ${{ github.workspace }}/mcpb-build/server/vendor
+        run: python scripts/smoke_mcpb.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arxiv-mcp-server-candidate-${{ matrix.os }}
+          path: mcpb-build/*.mcpb

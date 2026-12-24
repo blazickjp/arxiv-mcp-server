@@ -13,11 +13,12 @@ on:
 jobs:
   build-mcpb:
     # Python MCPB bundles vendor platform-specific wheels, so publish separate
-    # macOS artifacts for Intel and Apple Silicon runners.
+    # macOS artifacts for Intel and Apple Silicon runners. Keep this image
+    # aligned with the pre-release bundle acceptance jobs.
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-latest]
+        os: [macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:

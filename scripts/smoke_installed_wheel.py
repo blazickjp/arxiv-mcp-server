@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -15,8 +16,10 @@ import tomllib
 from datetime import timedelta
 from typing import Mapping
 
+import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
 
 ROOT = Path(__file__).resolve().parents[1]
 MCP_REQUEST_TIMEOUT_SECONDS = 30
@@ -64,7 +67,7 @@ def find_single_wheel(dist_dir: Path) -> Path:
             f"Expected exactly one wheel in {dist_dir}, found {len(wheels)}: "
             f"{[wheel.name for wheel in wheels]}"
         )
-    return wheels[0]
+    return wheels[0].resolve()
 
 
 def venv_python(venv_dir: Path, *, platform: str = os.name) -> Path:
@@ -117,6 +120,57 @@ def canonical_version() -> str:
     return pyproject["project"]["version"]
 
 
+SMOKE_LEGACY_ID = "hep-th/9901001"
+SMOKE_MODERN_ID = "2401.00001"
+SMOKE_MARKER = "offline artifact smoke marker"
+
+
+def seed_smoke_library(storage_dir: Path) -> None:
+    """Seed synthetic, local papers; never contact arXiv in CI smoke tests."""
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    (storage_dir / "hep-th__9901001.md").write_text(
+        f"# Introduction\n\n{SMOKE_MARKER}.\n\n# Results\n\nOther text.",
+        encoding="utf-8",
+    )
+    (storage_dir / f"{SMOKE_MODERN_ID}.md").write_text(
+        "# Introduction\n\nSynthetic modern paper.", encoding="utf-8"
+    )
+
+
+async def exercise_local_library(session: ClientSession) -> dict[str, object]:
+    """Check actual tools against known, synthetic local files."""
+
+    async def call_json(name: str, arguments: dict) -> dict:
+        response = await session.call_tool(name, arguments)
+        if response.isError or not response.content:
+            raise RuntimeError(f"{name} failed: {response.content}")
+        return json.loads(response.content[0].text)
+
+    listed = await call_json("list_papers", {"compact": True})
+    if set(listed["papers"]) != {SMOKE_LEGACY_ID, SMOKE_MODERN_ID}:
+        raise RuntimeError(f"Unexpected local paper IDs: {listed!r}")
+    read = await call_json("read_paper", {"paper_id": SMOKE_LEGACY_ID})
+    if SMOKE_MARKER not in read["content"]:
+        raise RuntimeError("Legacy paper read did not return the seeded content")
+    outline = await call_json("get_paper_outline", {"paper_id": SMOKE_LEGACY_ID})
+    section_id = next(
+        s["id"] for s in outline["sections"] if s["title"] == "Introduction"
+    )
+    section = await call_json(
+        "read_paper_section", {"paper_id": SMOKE_LEGACY_ID, "section_id": section_id}
+    )
+    if SMOKE_MARKER not in section["content"] or "Other text" in section["content"]:
+        raise RuntimeError("Legacy section read returned incorrect content")
+    search = await call_json(
+        "search_paper_text", {"paper_id": SMOKE_LEGACY_ID, "query": SMOKE_MARKER}
+    )
+    if SMOKE_MARKER not in json.dumps(search.get("passages", [])):
+        raise RuntimeError(
+            f"Legacy paper text search did not return the marker: {search!r}"
+        )
+    return {"seeded_papers": sorted(listed["papers"]), "local_tools": 5}
+
+
 async def exercise_mcp_server(
     parameters: StdioServerParameters, *, expected_version: str
 ) -> dict[str, object]:
@@ -166,6 +220,7 @@ async def exercise_mcp_server(
                 local_result = await session.call_tool("list_papers", {})
                 if local_result.isError or not local_result.content:
                     raise RuntimeError("list_papers failed through the MCP session")
+                library_checks = await exercise_local_library(session)
 
     return {
         "server_version": server_version,
@@ -173,7 +228,89 @@ async def exercise_mcp_server(
         "prompts": len(prompt_names),
         "prompt_chars": prompt_lengths,
         "list_papers_content_items": len(local_result.content),
+        **library_checks,
     }
+
+
+async def exercise_http_server(
+    entrypoint: Path, env: Mapping[str, str], cwd: Path, *, expected_version: str
+) -> dict[str, object]:
+    """Launch the installed entrypoint on loopback and make real MCP calls."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server_env = {**env, "TRANSPORT": "http", "HOST": "127.0.0.1", "PORT": str(port)}
+    base = f"http://127.0.0.1:{port}"
+    log_path = cwd / "http-smoke.log"
+    with log_path.open("wb") as log:
+        proc = subprocess.Popen(
+            [str(entrypoint), "--storage-path", "~/papers"],
+            cwd=cwd,
+            env=server_env,
+            stdout=log,
+            stderr=log,
+        )
+        try:
+            async with asyncio.timeout(MCP_OVERALL_TIMEOUT_SECONDS):
+                async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
+                    async with asyncio.timeout(30):
+                        while True:
+                            if proc.poll() is not None:
+                                raise RuntimeError(
+                                    "HTTP server stopped before health check"
+                                )
+                            try:
+                                if (
+                                    await client.get(f"{base}/healthz", timeout=1)
+                                ).text == "ok":
+                                    break
+                            except httpx.TransportError:
+                                pass
+                            await asyncio.sleep(0.1)
+                    async with streamable_http_client(
+                        f"{base}/mcp/", http_client=client
+                    ) as (read, write, _):
+                        async with ClientSession(
+                            read,
+                            write,
+                            read_timeout_seconds=timedelta(
+                                seconds=MCP_REQUEST_TIMEOUT_SECONDS
+                            ),
+                        ) as session:
+                            initialized = await session.initialize()
+                            if initialized.serverInfo.version != expected_version:
+                                raise RuntimeError(
+                                    f"HTTP initialized with {initialized.serverInfo.version!r}, expected {expected_version!r}"
+                                )
+                            tools = await session.list_tools()
+                            prompts = await session.list_prompts()
+                            if {tool.name for tool in tools.tools} != EXPECTED_TOOLS:
+                                raise RuntimeError("Unexpected HTTP tool set")
+                            if {prompt.name for prompt in prompts.prompts} != set(
+                                PROMPT_ARGUMENTS
+                            ):
+                                raise RuntimeError("Unexpected HTTP prompt set")
+                            prompt = await session.get_prompt(
+                                "research-discovery",
+                                PROMPT_ARGUMENTS["research-discovery"],
+                            )
+                            if not prompt.messages:
+                                raise RuntimeError("HTTP prompt returned no messages")
+                            library = await exercise_local_library(session)
+                            return {
+                                "server_version": initialized.serverInfo.version,
+                                "tools": len(tools.tools),
+                                "prompts": len(prompts.prompts),
+                                **library,
+                            }
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
 
 
 async def smoke_wheel(wheel: Path) -> dict[str, object]:
@@ -182,9 +319,11 @@ async def smoke_wheel(wheel: Path) -> dict[str, object]:
         temp_dir = Path(temp)
         venv_dir = temp_dir / "venv"
         home_dir = temp_dir / "home"
-        storage_dir = temp_dir / "papers"
+        storage_dir = home_dir / "papers"
+        default_storage = home_dir / ".arxiv-mcp-server" / "papers"
         home_dir.mkdir()
-        storage_dir.mkdir()
+        seed_smoke_library(storage_dir)
+        seed_smoke_library(default_storage)
         env = clean_subprocess_env(home_dir)
 
         subprocess.run(
@@ -234,6 +373,17 @@ async def smoke_wheel(wheel: Path) -> dict[str, object]:
             )
         protocol = await exercise_mcp_server(
             parameters, expected_version=expected_version
+        )
+        for args in (["--storage-path", "~/papers"], []):
+            await exercise_mcp_server(
+                StdioServerParameters(
+                    command=str(entrypoint), args=args, env=env, cwd=temp_dir
+                ),
+                expected_version=expected_version,
+            )
+        protocol["storage_paths_checked"] = ["absolute", "literal-tilde", "default"]
+        protocol["http"] = await exercise_http_server(
+            entrypoint, env, temp_dir, expected_version=expected_version
         )
 
         return {

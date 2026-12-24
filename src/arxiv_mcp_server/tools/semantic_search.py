@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +18,7 @@ from mcp.types import ToolAnnotations
 
 from ..config import Settings, get_arxiv_client
 from ..arxiv_api import ARXIV_RATE_LIMITER
-from .list_papers import is_valid_arxiv_id
+from .list_papers import _raw_stored_stems
 
 np: Any = None
 SentenceTransformer: Any = None
@@ -130,25 +132,30 @@ def _db_path() -> Path:
     return Path(settings.STORAGE_PATH) / INDEX_DB_NAME
 
 
-def _connect() -> sqlite3.Connection:
-    """Open SQLite connection and ensure schema exists."""
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
+    """Open an index transaction and always release the SQLite file handle."""
     conn = sqlite3.connect(_db_path())
-    conn.row_factory = sqlite3.Row
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS semantic_index (
-            paper_id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            abstract TEXT NOT NULL,
-            authors_json TEXT NOT NULL,
-            categories_json TEXT NOT NULL,
-            published TEXT,
-            embedding BLOB NOT NULL,
-            embedding_dim INTEGER NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """)
-    conn.commit()
-    return conn
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS semantic_index (
+                paper_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                abstract TEXT NOT NULL,
+                authors_json TEXT NOT NULL,
+                categories_json TEXT NOT NULL,
+                published TEXT,
+                embedding BLOB NOT NULL,
+                embedding_dim INTEGER NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """)
+        conn.commit()
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def _get_model() -> Any:
@@ -344,11 +351,7 @@ def rebuild_index(clear_existing: bool = True) -> Dict[str, Any]:
     if dependency_error:
         return {"status": "error", "message": dependency_error}
 
-    paper_ids = sorted(
-        p.stem
-        for p in Path(settings.STORAGE_PATH).glob("*.md")
-        if is_valid_arxiv_id(p.stem)
-    )
+    paper_ids = sorted(_raw_stored_stems(Path(settings.STORAGE_PATH)))
 
     if clear_existing:
         with _connect() as conn:
