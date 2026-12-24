@@ -20,6 +20,10 @@ _ARXIV_ID_RE = re.compile(
 
 _PREFIX_RE = re.compile(r"^arxiv:", re.IGNORECASE)
 
+# Old-style citations may carry a subject class (math.GT/0309136). It is not
+# part of the identifier and the API finds nothing when it is sent.
+_SUBJECT_CLASS_RE = re.compile(r"^([a-z\-]+)\.[a-z\-]+(?=/\d{7})", re.IGNORECASE)
+
 # Cheap wrappers: optional scheme, optional www, arxiv.org/(abs|pdf)/ID[.pdf]
 _URL_RE = re.compile(
     r"^(?:https?://)?(?:www\.)?arxiv\.org/(?:abs|pdf)/([^?#]+?)(?:\.pdf)?/?$",
@@ -36,7 +40,7 @@ def is_valid_arxiv_id(stem: str) -> bool:
 
 
 def normalize_arxiv_id(raw: str) -> str:
-    """Strip whitespace, ``arxiv:`` prefixes, and common abs/pdf URL wrappers.
+    """Strip whitespace, ``arxiv:`` prefixes, abs/pdf URL wrappers and subject classes.
 
     Version suffixes (e.g. ``v7``) are preserved. Invalid input is returned
     in best-effort stripped form so callers can validate separately.
@@ -48,7 +52,7 @@ def normalize_arxiv_id(raw: str) -> str:
     # Query/fragment may remain if the caller passed a bare ID?query — drop them.
     value = value.split("?", 1)[0].split("#", 1)[0].strip()
     value = _PREFIX_RE.sub("", value).strip()
-    return value
+    return _SUBJECT_CLASS_RE.sub(r"\1", value)
 
 
 def parse_arxiv_id(raw: str) -> Optional[str]:

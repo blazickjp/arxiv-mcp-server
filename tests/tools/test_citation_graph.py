@@ -912,3 +912,20 @@ async def test_citation_graph_cache_persistence_bare_after_restart():
 
         # Clean up
         shutil.rmtree(cache_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_citation_graph_caches_legacy_slash_id(tmp_path):
+    """The "/" in an old-style ID must not end up in the cache path."""
+    mock_client = _mock_async_client([_success_response()])
+
+    with (
+        patch("httpx.AsyncClient", return_value=mock_client),
+        patch.object(citation_graph_module, "_cache_dir", return_value=tmp_path),
+    ):
+        for _ in range(2):
+            response = await handle_citation_graph({"paper_id": "hep-th/9901001"})
+            assert json.loads(response[0].text)["status"] == "success"
+
+    assert mock_client.get.call_count == 1
+    assert [p.name for p in tmp_path.iterdir()] == ["hep-th__9901001__limit_50.json"]

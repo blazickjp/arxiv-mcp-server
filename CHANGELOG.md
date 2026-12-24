@@ -5,6 +5,22 @@ All notable changes to arxiv-mcp-server will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.3] - 2026-12-24
+
+### Fixed
+
+- Expand literal home-relative (`~`) storage paths before resolving them ([#305](https://github.com/blazickjp/arxiv-mcp-server/pull/305)).
+- Reject arXiv API error entries and non-Atom feeds instead of presenting fake paper results or advancing alerts ([#310](https://github.com/blazickjp/arxiv-mcp-server/pull/310)).
+- Preserve old-style `solv-int` IDs and normalize subject-class citations ([#312](https://github.com/blazickjp/arxiv-mcp-server/pull/312)).
+- Resolve old-style paper IDs in outline tools, reindex, and citation graph caching ([#313](https://github.com/blazickjp/arxiv-mcp-server/pull/313)).
+- Fetch metadata for the requested HTML paper revision, and leave optional metadata empty when the API does not return that exact revision.
+- Report the package version (not the installed SDK version) in Streamable HTTP initialization.
+- `get_paper_outline` now recognizes split headings such as “Scaling up to GPT-3 175B” without treating standalone model names as sections ([#286](https://github.com/blazickjp/arxiv-mcp-server/issues/286)). If you cache section IDs, fetch the outline again for affected papers.
+
+### Validation
+
+- Installed-wheel smoke checks seed real local files and verify discovery, prompt retrieval, and legacy paper reading through absolute, literal home-relative, and default storage paths. The wheel also runs actual loopback HTTP discovery and local tool calls. Desktop bundle smoke uses a literal home-relative path.
+
 ## [0.8.2] - 2026-10-08
 
 ### Fixed

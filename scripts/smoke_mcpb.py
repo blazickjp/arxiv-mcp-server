@@ -15,7 +15,11 @@ import zipfile
 
 from mcp import StdioServerParameters
 
-from smoke_installed_wheel import clean_subprocess_env, exercise_mcp_server
+from smoke_installed_wheel import (
+    clean_subprocess_env,
+    exercise_mcp_server,
+    seed_smoke_library,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -79,9 +83,9 @@ async def smoke_mcpb(bundle_dir: Path) -> dict[str, object]:
                 )
 
         home_dir = temp_dir / "home"
-        storage_dir = temp_dir / "papers"
+        storage_dir = home_dir / "papers"
         home_dir.mkdir()
-        storage_dir.mkdir()
+        seed_smoke_library(storage_dir)
         env = clean_subprocess_env(home_dir)
         env["PYTHONPATH"] = os.pathsep.join((str(source_dir), str(vendor_dir)))
         parameters = StdioServerParameters(
@@ -90,7 +94,7 @@ async def smoke_mcpb(bundle_dir: Path) -> dict[str, object]:
                 "-m",
                 "arxiv_mcp_server",
                 "--storage-path",
-                str(storage_dir),
+                "~/papers",
             ],
             env=env,
             cwd=temp_dir,

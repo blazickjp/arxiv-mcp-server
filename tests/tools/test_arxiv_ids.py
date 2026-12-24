@@ -35,6 +35,10 @@ from arxiv_mcp_server.tools.list_papers import is_valid_arxiv_id as list_reexpor
         ("https://arxiv.org/abs/hep-th/9901001", "hep-th/9901001"),
         ("https://arxiv.org/pdf/hep-th/9901001.pdf", "hep-th/9901001"),
         ("arxiv:hep-th/9901001v1", "hep-th/9901001v1"),
+        ("math.GT/0309136", "math/0309136"),
+        ("arXiv:cs.SE/0309136v2", "cs/0309136v2"),
+        ("https://arxiv.org/abs/cond-mat.mes-hall/0309136", "cond-mat/0309136"),
+        ("https://arxiv.org/pdf/nlin.CD/0001001v1.pdf", "nlin/0001001v1"),
     ],
 )
 def test_normalize_arxiv_id(raw, expected):
@@ -48,6 +52,7 @@ def test_normalize_arxiv_id(raw, expected):
         ("https://arxiv.org/abs/1706.03762", "1706.03762"),
         ("https://arxiv.org/pdf/1706.03762v7.pdf", "1706.03762v7"),
         ("hep-th/9901001", "hep-th/9901001"),
+        ("math.GT/0309136", "math/0309136"),
         ("2401.12345", "2401.12345"),
     ],
 )

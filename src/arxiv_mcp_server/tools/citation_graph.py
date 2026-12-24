@@ -19,6 +19,7 @@ from ..arxiv_api import retry_with_backoff
 from .arxiv_ids import (
     arxiv_version_suffix,
     bare_arxiv_id,
+    filesystem_arxiv_stem,
     is_valid_arxiv_id,
     normalize_arxiv_id,
 )
@@ -186,7 +187,7 @@ def _cache_key(arxiv_id: str, max_citations: int) -> str:
     """Build a cache filename for this arXiv ID and max_citations."""
     # Normalize to bare ID for consistent cache keys
     bare_id = bare_arxiv_id(arxiv_id)
-    return f"{bare_id}__limit_{max_citations}.json"
+    return f"{filesystem_arxiv_stem(bare_id)}__limit_{max_citations}.json"
 
 
 def _load_cached_graph(arxiv_id: str, max_citations: int) -> Dict[str, Any] | None:
@@ -200,7 +201,7 @@ def _load_cached_graph(arxiv_id: str, max_citations: int) -> Dict[str, Any] | No
     bare_id = bare_arxiv_id(arxiv_id)
 
     # Find all cache files for this arxiv_id
-    pattern = f"{bare_id}__limit_*.json"
+    pattern = f"{filesystem_arxiv_stem(bare_id)}__limit_*.json"
     import glob
 
     cache_files = glob.glob(str(cache_dir_path / pattern))

@@ -65,7 +65,7 @@ from .tools.download import shutdown_background_tasks
 settings = Settings()
 logger = logging.getLogger("arxiv-mcp-server")
 logger.setLevel(logging.INFO)
-server = Server(settings.APP_NAME)
+server = Server(settings.APP_NAME, version=settings.APP_VERSION)
 
 
 @server.list_prompts()

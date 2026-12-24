@@ -198,7 +198,7 @@ wheels = [
 
 [[package]]
 name = "arxiv-mcp-server"
-version = "0.8.2"
+version = "0.8.3"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },

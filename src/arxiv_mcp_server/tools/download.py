@@ -35,7 +35,7 @@ from .list_papers import resolve_stored_stem
 from .list_papers import save_paper_metadata
 from .search import (
     ARXIV_API_URL,
-    ARXIV_NS,
+    _arxiv_atom_entries,
     _rate_limited_get,
     _rate_limited_response,
 )
@@ -987,7 +987,7 @@ async def _paper_exists_on_arxiv(
             f"The arXiv API may be slow or overloaded. Please retry shortly."
         )
     root = ET.fromstring(response.text)
-    return bool(root.findall("atom:entry", ARXIV_NS))
+    return bool(_arxiv_atom_entries(root))
 
 
 def _download_arxiv_pdf_to_path(
@@ -1484,11 +1484,11 @@ def _fetch_arxiv_metadata(
                 "arxiv": "http://arxiv.org/schemas/atom",
             }
 
-            # Find first entry element
-            entry = root.find("atom:entry", ns)
-            if entry is None:
+            entries = _arxiv_atom_entries(root)
+            if not entries:
                 logger.info(f"No metadata entries found for {paper_id}")
                 return None
+            entry = entries[0]
 
             # Extract metadata fields
             def get_text(elem, path):
@@ -1500,6 +1500,16 @@ def _fetch_arxiv_metadata(
             published_raw = get_text(entry, "atom:published")
             updated_raw = get_text(entry, "atom:updated")
             entry_id = get_text(entry, "atom:id")
+
+            # A version-pinned lookup must not silently accept metadata for
+            # the latest revision (or a different paper) under the pinned label.
+            if arxiv_version_suffix(paper_id) and (
+                (parse_arxiv_id(entry_id) or "").lower() != paper_id.lower()
+            ):
+                logger.info(
+                    "Metadata entry did not match requested version %s", paper_id
+                )
+                return None
 
             # Collapse whitespace in title and summary to match _metadata_from_arxiv_result
             title = " ".join(title_raw.split()) if title_raw else ""
@@ -1590,7 +1600,14 @@ def _persist_paper_metadata(
         if arxiv_result is not None:
             metadata = _metadata_from_arxiv_result(paper_id, arxiv_result)
         if metadata is None:
-            metadata = _fetch_arxiv_metadata(paper_id, deadline)
+            # Storage uses the bare ID, but the metadata request must use
+            # the revision that was actually downloaded when one was specified.
+            metadata_id = (
+                f"{bare_arxiv_id(paper_id)}{arxiv_version}"
+                if arxiv_version
+                else paper_id
+            )
+            metadata = _fetch_arxiv_metadata(metadata_id, deadline)
         if metadata is None:
             # Prefer null fields over HTML-scraped / truncated titles.
             metadata = {

@@ -154,3 +154,11 @@ def test_http_app_exposes_healthz():
 
     assert response.status_code == 200
     assert response.text == "ok"
+
+
+def test_http_initialization_reports_server_package_version():
+    """HTTP sessions use the SDK's initialization factory, not the stdio override."""
+    stdio = server_module._initialization_options()
+    http = server_module.server.create_initialization_options()
+    assert http.server_name == stdio.server_name
+    assert http.server_version == stdio.server_version == Settings().APP_VERSION

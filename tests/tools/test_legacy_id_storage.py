@@ -6,7 +6,9 @@ import pytest
 
 from arxiv_mcp_server.tools import download as download_module
 from arxiv_mcp_server.tools import list_papers as list_papers_module
+from arxiv_mcp_server.tools import paper_outline as outline_module
 from arxiv_mcp_server.tools import read_paper as read_module
+from arxiv_mcp_server.tools import semantic_search as semantic_module
 from arxiv_mcp_server.tools.arxiv_ids import (
     filesystem_arxiv_stem,
     logical_arxiv_id_from_stem,
@@ -17,6 +19,11 @@ from arxiv_mcp_server.tools.download import (
     handle_download,
 )
 from arxiv_mcp_server.tools.list_papers import handle_list_papers
+from arxiv_mcp_server.tools.paper_outline import (
+    handle_get_paper_outline,
+    handle_read_paper_section,
+    handle_search_paper_text,
+)
 from arxiv_mcp_server.tools.read_paper import handle_read_paper
 
 LEGACY_IDS = ("hep-th/9901001", "quant-ph/0101001", "math-ph/0001001")
@@ -180,3 +187,53 @@ async def test_download_oserror_omits_absolute_paths(
     assert abs_path not in message
     assert str(temp_storage_path.resolve()) not in message
     assert "Storage error" in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handler, arguments",
+    [
+        (handle_get_paper_outline, {}),
+        (handle_read_paper_section, {"section_id": "Introduction"}),
+        (handle_search_paper_text, {"query": "body"}),
+    ],
+)
+async def test_outline_tools_read_legacy_id(
+    temp_storage_path, monkeypatch, handler, arguments
+):
+    for module in (outline_module, list_papers_module):
+        monkeypatch.setattr(
+            module.settings,
+            "_get_storage_path_from_args",
+            lambda: temp_storage_path,
+        )
+    (temp_storage_path / "hep-th__9901001.md").write_text(
+        "# Introduction\n\nLegacy body\n", encoding="utf-8"
+    )
+
+    response = await handler({"paper_id": "hep-th/9901001", **arguments})
+    result = json.loads(response[0].text)
+
+    assert result["status"] == "success", result
+    assert result["paper_id"] == "hep-th/9901001"
+
+
+def test_reindex_includes_legacy_ids(temp_storage_path, mocker, monkeypatch):
+    monkeypatch.setattr(
+        semantic_module.settings,
+        "_get_storage_path_from_args",
+        lambda: temp_storage_path,
+    )
+    mocker.patch.object(semantic_module, "_dependency_error", return_value=None)
+    index = mocker.patch.object(semantic_module, "index_paper_by_id", return_value=True)
+    for stem in ("hep-th__9901001", "cond-mat__9901002v2", "2401.12345", "notes"):
+        (temp_storage_path / f"{stem}.md").write_text("body", encoding="utf-8")
+
+    result = semantic_module.rebuild_index()
+
+    assert result["total_local_papers"] == 3
+    assert [call.args[0] for call in index.call_args_list] == [
+        "2401.12345",
+        "cond-mat/9901002v2",
+        "hep-th/9901001",
+    ]
