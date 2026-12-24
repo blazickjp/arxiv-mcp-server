@@ -6,8 +6,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -53,6 +53,39 @@ def extract_mcpb(artifact: Path, destination: Path) -> None:
         archive.extractall(destination)
 
 
+def manifest_parameters(
+    manifest: dict,
+    unpacked_dir: Path,
+    home_dir: Path,
+    cwd: Path,
+    storage_path: str | None = None,
+) -> StdioServerParameters:
+    """Resolve this bundle's manifest values as a launcher would (not the GUI)."""
+    variables = {"__dirname": str(unpacked_dir.resolve()), "HOME": str(home_dir)}
+
+    def render(value: str) -> str:
+        def resolve(match: re.Match[str]) -> str:
+            name = match.group(1)
+            if name not in variables:
+                raise RuntimeError(f"Unresolved MCPB manifest variable: {name}")
+            return variables[name]
+
+        return re.sub(r"\$\{([^}]+)\}", resolve, value)
+
+    if storage_path is None:
+        storage_path = render(manifest["user_config"]["storage_path"]["default"])
+    variables["user_config.storage_path"] = storage_path
+    config = manifest["server"]["mcp_config"]
+    env = clean_subprocess_env(home_dir)
+    env.update({key: render(value) for key, value in config.get("env", {}).items()})
+    return StdioServerParameters(
+        command=render(config["command"]),
+        args=[render(arg) for arg in config.get("args", [])],
+        env=env,
+        cwd=cwd,
+    )
+
+
 async def smoke_mcpb(bundle_dir: Path) -> dict[str, object]:
     artifact = find_single_mcpb(bundle_dir)
     if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 11):
@@ -82,26 +115,35 @@ async def smoke_mcpb(bundle_dir: Path) -> dict[str, object]:
                     f"Packed MCPB is missing {required.relative_to(unpacked_dir)}"
                 )
 
-        home_dir = temp_dir / "home"
-        storage_dir = home_dir / "papers"
-        home_dir.mkdir()
-        seed_smoke_library(storage_dir)
-        env = clean_subprocess_env(home_dir)
-        env["PYTHONPATH"] = os.pathsep.join((str(source_dir), str(vendor_dir)))
-        parameters = StdioServerParameters(
-            command=sys.executable,
-            args=[
-                "-m",
-                "arxiv_mcp_server",
-                "--storage-path",
-                "~/papers",
-            ],
-            env=env,
-            cwd=temp_dir,
-        )
-        protocol = await exercise_mcp_server(
-            parameters, expected_version=expected_version
-        )
+        # Launch the command, args and environment in the packed manifest.
+        # This is a native MCP client smoke, not a Claude Desktop GUI test.
+        # Each case gets a fresh HOME and working directory, so accidentally
+        # ignoring the configured storage path cannot find another seeded case.
+        for mode in ("default", "literal-tilde", "absolute-with-space"):
+            case_dir = temp_dir / mode
+            home_dir = case_dir / "home"
+            home_dir.mkdir(parents=True)
+            if mode == "default":
+                storage_path = None
+                expected_storage = home_dir / ".arxiv-mcp-server" / "papers"
+            elif mode == "literal-tilde":
+                storage_path = "~/papers"
+                expected_storage = home_dir / "papers"
+            else:
+                expected_storage = case_dir / "custom papers"
+                storage_path = str(expected_storage)
+            seed_smoke_library(expected_storage)
+            parameters = manifest_parameters(
+                manifest, unpacked_dir, home_dir, case_dir, storage_path
+            )
+            protocol = await exercise_mcp_server(
+                parameters, expected_version=expected_version
+            )
+        protocol["manifest_storage_paths_checked"] = [
+            "default",
+            "literal-tilde",
+            "absolute-with-space",
+        ]
 
     return {
         "artifact": artifact.name,

@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Validation
 
-- Installed-wheel smoke checks seed real local files and verify discovery, prompt retrieval, and legacy paper reading through absolute, literal home-relative, and default storage paths. The wheel also runs actual loopback HTTP discovery and local tool calls. Desktop bundle smoke uses a literal home-relative path.
+- Installed-wheel smoke checks seed real local files and verify discovery, prompt retrieval, and legacy paper reading through absolute, literal home-relative, and default storage paths. The wheel also runs actual loopback HTTP discovery and local tool calls. Desktop bundle smoke launches the packed manifest command and resolves its configuration for default, literal home-relative, and absolute paths containing spaces.
 
 ## [0.8.2] - 2026-10-08
 
