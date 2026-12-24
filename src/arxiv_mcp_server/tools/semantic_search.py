@@ -16,7 +16,7 @@ from mcp.types import ToolAnnotations
 
 from ..config import Settings, get_arxiv_client
 from ..arxiv_api import ARXIV_RATE_LIMITER
-from .list_papers import is_valid_arxiv_id
+from .list_papers import _raw_stored_stems
 
 np: Any = None
 SentenceTransformer: Any = None
@@ -344,11 +344,7 @@ def rebuild_index(clear_existing: bool = True) -> Dict[str, Any]:
     if dependency_error:
         return {"status": "error", "message": dependency_error}
 
-    paper_ids = sorted(
-        p.stem
-        for p in Path(settings.STORAGE_PATH).glob("*.md")
-        if is_valid_arxiv_id(p.stem)
-    )
+    paper_ids = sorted(_raw_stored_stems(Path(settings.STORAGE_PATH)))
 
     if clear_existing:
         with _connect() as conn:
