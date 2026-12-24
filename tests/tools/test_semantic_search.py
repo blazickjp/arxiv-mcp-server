@@ -146,3 +146,30 @@ async def test_reindex_uses_local_markdown_ids(
     payload = json.loads(response[0].text)
     assert payload["status"] == "success"
     assert set(indexed_ids) == {"2301.00001", "2301.00002"}
+
+
+def test_index_connections_close_and_rollback(temp_storage_path, monkeypatch):
+    """A sqlite transaction context alone does not close its OS file handle."""
+    import sqlite3
+
+    monkeypatch.setattr(
+        semantic_module.settings,
+        "_get_storage_path_from_args",
+        lambda: temp_storage_path,
+    )
+    with semantic_module._connect() as conn:
+        conn.execute("CREATE TABLE close_probe (value TEXT)")
+        conn.execute("INSERT INTO close_probe VALUES ('saved')")
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        conn.execute("SELECT 1")
+
+    with pytest.raises(RuntimeError, match="rollback"):
+        with semantic_module._connect() as failed_conn:
+            failed_conn.execute("INSERT INTO close_probe VALUES ('discarded')")
+            raise RuntimeError("rollback")
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        failed_conn.execute("SELECT 1")
+    with semantic_module._connect() as checked:
+        assert [row[0] for row in checked.execute("SELECT value FROM close_probe")] == [
+            "saved"
+        ]

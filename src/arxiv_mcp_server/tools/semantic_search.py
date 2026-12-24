@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -130,25 +132,30 @@ def _db_path() -> Path:
     return Path(settings.STORAGE_PATH) / INDEX_DB_NAME
 
 
-def _connect() -> sqlite3.Connection:
-    """Open SQLite connection and ensure schema exists."""
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
+    """Open an index transaction and always release the SQLite file handle."""
     conn = sqlite3.connect(_db_path())
-    conn.row_factory = sqlite3.Row
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS semantic_index (
-            paper_id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            abstract TEXT NOT NULL,
-            authors_json TEXT NOT NULL,
-            categories_json TEXT NOT NULL,
-            published TEXT,
-            embedding BLOB NOT NULL,
-            embedding_dim INTEGER NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """)
-    conn.commit()
-    return conn
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS semantic_index (
+                paper_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                abstract TEXT NOT NULL,
+                authors_json TEXT NOT NULL,
+                categories_json TEXT NOT NULL,
+                published TEXT,
+                embedding BLOB NOT NULL,
+                embedding_dim INTEGER NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """)
+        conn.commit()
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def _get_model() -> Any:

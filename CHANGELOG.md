@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resolve old-style paper IDs in outline tools, reindex, and citation graph caching ([#313](https://github.com/blazickjp/arxiv-mcp-server/pull/313)).
 - Fetch metadata for the requested HTML paper revision, and leave optional metadata empty when the API does not return that exact revision.
 - Report the package version (not the installed SDK version) in Streamable HTTP initialization.
+- Close semantic index SQLite connections after each transaction, including failures, so Windows can release database file handles.
 - `get_paper_outline` now recognizes split headings such as “Scaling up to GPT-3 175B” without treating standalone model names as sections ([#286](https://github.com/blazickjp/arxiv-mcp-server/issues/286)). If you cache section IDs, fetch the outline again for affected papers.
 
 ### Validation
