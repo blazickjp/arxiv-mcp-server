@@ -22,6 +22,7 @@ from ..config import Settings
 from .arxiv_ids import (
     arxiv_version_suffix,
     bare_arxiv_id,
+    filesystem_arxiv_stem,
     normalize_arxiv_id,
     parse_arxiv_id,
 )
@@ -1006,7 +1007,9 @@ def _load_paper(
             paper_id,
         )
 
-    content = Path(settings.STORAGE_PATH, f"{resolved}.md").read_text(encoding="utf-8")
+    content = Path(
+        settings.STORAGE_PATH, f"{filesystem_arxiv_stem(resolved)}.md"
+    ).read_text(encoding="utf-8")
     bare = bare_arxiv_id(resolved)
     version = _sidecar_arxiv_version(
         resolved, Path(settings.STORAGE_PATH)
