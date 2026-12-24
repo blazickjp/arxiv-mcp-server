@@ -1501,6 +1501,16 @@ def _fetch_arxiv_metadata(
             updated_raw = get_text(entry, "atom:updated")
             entry_id = get_text(entry, "atom:id")
 
+            # A version-pinned lookup must not silently accept metadata for
+            # the latest revision (or a different paper) under the pinned label.
+            if arxiv_version_suffix(paper_id) and (
+                (parse_arxiv_id(entry_id) or "").lower() != paper_id.lower()
+            ):
+                logger.info(
+                    "Metadata entry did not match requested version %s", paper_id
+                )
+                return None
+
             # Collapse whitespace in title and summary to match _metadata_from_arxiv_result
             title = " ".join(title_raw.split()) if title_raw else ""
             summary = " ".join(summary_raw.split()) if summary_raw else ""
@@ -1590,7 +1600,14 @@ def _persist_paper_metadata(
         if arxiv_result is not None:
             metadata = _metadata_from_arxiv_result(paper_id, arxiv_result)
         if metadata is None:
-            metadata = _fetch_arxiv_metadata(paper_id, deadline)
+            # Storage uses the bare ID, but the metadata request must use
+            # the revision that was actually downloaded when one was specified.
+            metadata_id = (
+                f"{bare_arxiv_id(paper_id)}{arxiv_version}"
+                if arxiv_version
+                else paper_id
+            )
+            metadata = _fetch_arxiv_metadata(metadata_id, deadline)
         if metadata is None:
             # Prefer null fields over HTML-scraped / truncated titles.
             metadata = {
