@@ -23,9 +23,14 @@ _INCLUDE_RE = re.compile(
     r"includefrom|input|include)\s*\{(?P<arg1>[^{}]*)\}"
     r"(?:\s*\{(?P<arg2>[^{}]+)\})?"
 )
-_SECTION_CMD_RE = re.compile(r"\\(section|subsection|subsubsection)\*?\s*\{")
+# Match short titles with brace groups. Possessive repeats prevent backtracking.
+_SHORT_TITLE = r"(?:\[(?:[^\[\]{}]++|\{(?:[^{}]++|\{[^{}]*+\})*+\})*+\]\s*+)?"
+_SECTION_CMD_RE = re.compile(
+    rf"\\(section|subsection|subsubsection)\*?\s*{_SHORT_TITLE}\{{"
+)
 _SECTION_RE = re.compile(
-    r"\\(section|subsection|subsubsection)\*?\s*\{((?:[^{}]|\{[^{}]*\})*)\}",
+    rf"\\(section|subsection|subsubsection)\*?\s*{_SHORT_TITLE}"
+    r"\{((?:[^{}]|\{[^{}]*\})*)\}",
     re.DOTALL,
 )
 _MACRO_DEF_RE = re.compile(
