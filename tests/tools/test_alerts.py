@@ -857,3 +857,18 @@ async def test_check_alerts_429_returns_rate_limited_json(monkeypatch, alerts_te
     assert "HTTP 429" in payload["message"] or "rate limiting" in payload["message"]
     assert payload["http_status"] == 429
     assert payload["retry_after_seconds"] == 30.0
+
+
+def test_alert_timestamp_helpers_handle_naive_and_aware_utc():
+    """Mixed naive and tz-aware timestamps must compare in UTC without errors."""
+    assert not alerts_module._is_new_paper("2024-01-01", "2026-06-01T00:00:00+00:00")
+    assert alerts_module._is_new_paper("2026-06-02", "2026-06-01T00:00:00+00:00")
+    assert alerts_module._is_new_paper("2026-06-02T00:00:00+00:00", "2026-06-01")
+    newest = alerts_module._newest_published(
+        [
+            {"published": "2026-06-01"},
+            {"published": "2026-06-02T00:00:00+00:00"},
+            {"published": "2026-05-15T12:00:00+00:00"},
+        ]
+    )
+    assert newest == "2026-06-02T00:00:00+00:00"
