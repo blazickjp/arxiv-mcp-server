@@ -561,6 +561,46 @@ async def test_list_latex_sections_is_compact(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_latex_sections_use_long_titles(monkeypatch, tmp_path):
+    source = rb"""
+\newcommand{\details}[1]{\subsubsection[{A]B}]{#1}}
+\section{Intro}
+Intro text.
+\section[Method]{Our Proposed Method}
+Method text.
+\subsection* % [Ignored]
+  [\texorpdfstring{$a$}{a}]
+  {Setup}
+\details{Implementation Details}
+% \section[Draft]{Old Draft}
+\section[Unclosed
+\section{Results}
+"""
+    archive = _tar_bytes({"main.tex": source})
+    monkeypatch.setattr(latex, "_cache_path", lambda paper_id: tmp_path / paper_id)
+    monkeypatch.setattr(latex, "_download_source_archive", lambda _paper_id: archive)
+    arguments = {"paper_id": "2401.00001"}
+
+    listed = _payload(await latex.handle_list_paper_latex_sections(arguments))
+    assert listed["status"] == "success"
+    assert listed["sections"] == [
+        {"id": "1", "level": 1, "title": "Intro"},
+        {"id": "2", "level": 1, "title": "Our Proposed Method"},
+        {"id": "2.1", "level": 2, "title": "Setup"},
+        {"id": "2.1.1", "level": 3, "title": "Implementation Details"},
+        {"id": "3", "level": 1, "title": "Results"},
+    ]
+    method = _payload(
+        await latex.handle_get_paper_latex_section(
+            {**arguments, "section_id": "Our Proposed Method"}
+        )
+    )
+    assert method["section"] == listed["sections"][1]
+    assert "Method text." in method["content"]
+    assert "Intro text." not in method["content"]
+
+
+@pytest.mark.asyncio
 async def test_list_latex_sections_is_paginated_and_bounded(monkeypatch):
     source = "\n".join(f"\\section{{Section {index}}}\nText" for index in range(6))
     monkeypatch.setattr(
