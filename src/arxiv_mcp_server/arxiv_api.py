@@ -17,7 +17,7 @@ T = TypeVar("T")
 
 
 class GateTimeout(Exception):
-    """Raised when acquiring the rate limiter gate times out."""
+    """Raised when the rate limiter cannot start a request within its wait budget."""
 
     pass
 
@@ -40,10 +40,13 @@ class ArxivRateLimiter:
         self._lock = threading.Lock()
         self._last_started: float | None = None
 
-    def _remaining_delay(self) -> float:
+    def _remaining_delay(self, *, deadline: float | None = None) -> float:
         if self._last_started is None:
             return 0.0
-        return max(0.0, self.min_interval - (self._clock() - self._last_started))
+        next_slot = self._last_started + self.min_interval
+        if deadline is not None and next_slot > deadline:
+            raise GateTimeout("Next arXiv request slot is past the gate deadline")
+        return max(0.0, next_slot - self._clock())
 
     def seconds_until_next_slot(self) -> float:
         """Return seconds until the next request slot is available.
@@ -58,16 +61,16 @@ class ArxivRateLimiter:
 
         Args:
             operation: Callable to execute inside the gate.
-            timeout: Optional timeout in seconds for gate acquisition. If the gate
-                cannot be acquired within this time, raises GateTimeout without
-                calling operation (preserving request spacing).
+            timeout: Seconds to wait for the lock and required request spacing
+                combined. The operation itself runs outside this time budget.
 
         Returns:
             Result of the operation.
 
         Raises:
-            GateTimeout: If timeout is provided and gate acquisition times out.
+            GateTimeout: If the lock or the next slot is unavailable in time.
         """
+        deadline = self._clock() + timeout if timeout is not None else None
         acquired = self._lock.acquire(
             blocking=True, timeout=timeout if timeout is not None else -1
         )
@@ -78,7 +81,7 @@ class ArxivRateLimiter:
                 f"Could not acquire rate limiter gate within {timeout}s timeout"
             )
         try:
-            delay = self._remaining_delay()
+            delay = self._remaining_delay(deadline=deadline)
             if delay:
                 self._sync_sleep(delay)
             self._last_started = self._clock()
