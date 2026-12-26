@@ -298,6 +298,8 @@ Call `download_paper` with:
 
 Omitting `max_chars` returns a bounded first chunk (default **12,000** paper characters). Cached papers are returned immediately. Pass `"force": true` to re-download and overwrite the local markdown and sidecar (also happens automatically when the HTML extractor version changes).
 
+After an HTML download, `download_paper` saves the paper and skips optional metadata if waiting for the next arXiv API slot would leave less than one second of `ARXIV_MAX_TOTAL_TIME`.
+
 Then page through the cached content with `read_paper`:
 
 ```json

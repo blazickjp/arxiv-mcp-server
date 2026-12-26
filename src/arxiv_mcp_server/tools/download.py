@@ -1162,16 +1162,12 @@ def _fetch_arxiv_metadata(
     from datetime import datetime
 
     try:
-        # Check if we have enough time budget remaining before attempting gate acquisition.
-        # The pre-gate check uses seconds_until_next_slot() which is advisory (unlocked),
-        # so the actual gate wait could be longer if another request starts. Worst case:
-        # another request acquires the gate just after our check, so we wait up to
-        # min_interval (3s). The post-gate recheck below skips if that causes overrun.
+        # Another request can start after this estimate. run_sync checks the
+        # actual spacing under the lock, reserving time for the HTTP attempt.
         if deadline is not None:
             pending_wait = ARXIV_RATE_LIMITER.seconds_until_next_slot()
             remaining = deadline - time.monotonic()
             min_attempt_time = 1.0
-            # Also check gate timeout if available
             gate_timeout = max(0.0, remaining - min_attempt_time)
             if remaining < pending_wait + min_attempt_time:
                 logger.info(
@@ -1251,7 +1247,7 @@ def _fetch_arxiv_metadata(
 
             if isinstance(e, GateTimeout):
                 logger.info(
-                    f"Metadata lookup skipped: gate timeout after {gate_timeout:.1f}s wait for {paper_id}"
+                    f"Metadata lookup skipped: no API slot within {gate_timeout:.1f}s for {paper_id}"
                 )
                 return None
             raise

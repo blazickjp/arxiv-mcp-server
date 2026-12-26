@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from arxiv_mcp_server.arxiv_api import ArxivRateLimiter
+from arxiv_mcp_server.arxiv_api import ArxivRateLimiter, GateTimeout
 
 
 @pytest.mark.asyncio
@@ -80,8 +80,6 @@ async def test_sync_and_async_requests_share_the_same_gate():
 
 def test_run_sync_timeout_raises_gate_timeout_without_calling_operation():
     """Gate acquisition timeout raises GateTimeout without calling operation."""
-    from arxiv_mcp_server.arxiv_api import GateTimeout
-
     limiter = ArxivRateLimiter(min_interval=0.0)
     operation_called = False
 
@@ -116,3 +114,29 @@ def test_run_sync_timeout_raises_gate_timeout_without_calling_operation():
 
     # Operation should never be called (preserving rate limiting)
     assert not operation_called
+
+
+def test_run_sync_timeout_includes_request_spacing():
+    """A request that cannot start in time must not consume the next slot."""
+    now = 0.0
+    starts = []
+
+    def advance_clock(delay):
+        nonlocal now
+        now += delay
+
+    limiter = ArxivRateLimiter(
+        min_interval=3.0, clock=lambda: now, sync_sleep=advance_clock
+    )
+
+    def request():
+        starts.append(now)
+
+    limiter.run_sync(request)
+    with pytest.raises(GateTimeout):
+        limiter.run_sync(request, timeout=1.0)
+
+    assert now == 0.0
+    assert starts == [0.0]
+    limiter.run_sync(request, timeout=3.0)
+    assert starts == [0.0, 3.0]
