@@ -318,6 +318,8 @@ Or continue from a prior chunk:
 
 Large-content responses include `content_length`, `returned_chars`, `next_start`, `is_truncated`, and (when truncated) `next_retrieval` with the next-call instruction. Pass `next_start` into the next call's `start` to continue reading. Pass an explicit `max_chars` to override the default chunk size, or `"return_full_text": true` to opt into the previous unbounded full-paper response.
 
+To read by section, use `get_paper_outline` and pass an ID or unique title to `read_paper_section`. In HTML-derived text, a numbered label followed by a comma on the next line stays in the body of its section.
+
 #### Migration notes (bounded content default)
 
 Previously, omitting `max_chars` on `download_paper` / `read_paper` returned the **entire** paper. That default is now a **12,000-character** chunk so a single MCP tool call cannot flood the client context window.

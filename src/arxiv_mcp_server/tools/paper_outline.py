@@ -852,6 +852,17 @@ def parse_markdown_sections(content: str) -> list[MdSection]:
                         is_split_numbered = True
                     break
 
+        # HTML can split a list item into "2.", a bold label, then
+        # ", more text". Keep the label in the body so the real section
+        # can still use that number (#286).
+        if (
+            is_split_numbered
+            and index + consumed < len(lines_meta)
+            and lines_meta[index + consumed][1].lstrip().startswith(",")
+        ):
+            index += consumed
+            continue
+
         if matched is not None:
             level, title = matched
 
