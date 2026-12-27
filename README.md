@@ -298,6 +298,8 @@ Call `download_paper` with:
 
 Omitting `max_chars` returns a bounded first chunk (default **12,000** paper characters). Cached papers are returned immediately. Pass `"force": true` to re-download and overwrite the local markdown and sidecar (also happens automatically when the HTML extractor version changes).
 
+When HTML downloads overlap, the shared arXiv request gate can leave too little time for a metadata lookup. If no request was sent, the server can fill in that paper's title, authors, and publication date in the background. A single worker uses the same gate and makes at most one attempt per skipped lookup. Up to eight more papers can wait. Excess work is dropped, and shutdown discards queued work while waiting for an active lookup to finish. Cache hits and `list_papers` stay local.
+
 Then page through the cached content with `read_paper`:
 
 ```json

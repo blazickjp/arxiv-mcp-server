@@ -7,9 +7,11 @@ import asyncio
 import httpx
 import random
 import requests
+import tempfile
 import time
 from html.parser import HTMLParser
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Any, List
 import mcp.types as types
@@ -77,6 +79,26 @@ _index_tasks: set[asyncio.Task[None]] = set()
 # Fixed-size lock striping bounds memory while preventing same-paper PDF races.
 _pdf_conversion_locks = tuple(threading.Lock() for _ in range(64))
 
+# A burst shares the foreground gate. Remember the overlap until the last
+# download finishes, even if all of its peers have already returned.
+_html_active = 0
+_html_overlap = False
+_MAX_PENDING_METADATA = 8
+# Serialize the final stamp check and commit with foreground cache writes.
+# Never hold this lock across a network operation.
+_cache_writes = threading.Lock()
+_metadata_worker: asyncio.Task[None] | None = None
+
+
+@dataclass(frozen=True)
+class _MetadataBackfill:
+    paper_id: str  # exact requested revision, not the bare cache key
+    markdown: Path
+    stamp: tuple[tuple[int, int, int], tuple[int, int, int]]
+
+
+_pending_metadata: dict[Path, _MetadataBackfill] = {}
+
 
 def _get_index_semaphore() -> asyncio.Semaphore:
     """Return the module-level indexing semaphore, creating it lazily."""
@@ -131,8 +153,12 @@ def _track_index_task(coroutine) -> None:
 
 
 async def shutdown_background_tasks() -> None:
-    """Wait for owned indexing workers before releasing shared resources."""
-    global _index_semaphore
+    """Discard queued lookups and drain only the in-flight lookup and indexers."""
+    global _index_semaphore, _metadata_worker
+    _pending_metadata.clear()
+    if _metadata_worker is not None:
+        await asyncio.gather(_metadata_worker, return_exceptions=True)
+        _metadata_worker = None
     tasks = list(_index_tasks)
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1141,7 +1167,10 @@ def _metadata_from_arxiv_result(paper_id: str, paper) -> dict[str, Any]:
 
 
 def _fetch_arxiv_metadata(
-    paper_id: str, deadline: float | None = None
+    paper_id: str,
+    deadline: float | None = None,
+    *,
+    skipped: threading.Event | None = None,
 ) -> dict[str, Any] | None:
     """Best-effort arXiv metadata lookup used after an HTML download.
 
@@ -1157,6 +1186,7 @@ def _fetch_arxiv_metadata(
                   enforces the remaining budget across gate acquisition, request
                   connect, and streaming read with both per-chunk checks and a
                   watchdog timer.
+        skipped: Set only for gate contention before any HTTP attempt.
     """
     import requests
     from datetime import datetime
@@ -1174,6 +1204,8 @@ def _fetch_arxiv_metadata(
             # Also check gate timeout if available
             gate_timeout = max(0.0, remaining - min_attempt_time)
             if remaining < pending_wait + min_attempt_time:
+                if skipped is not None and pending_wait > 0:
+                    skipped.set()
                 logger.info(
                     "Metadata lookup skipped: insufficient time budget "
                     f"(need {pending_wait + min_attempt_time:.1f}s, have {remaining:.1f}s)"
@@ -1189,6 +1221,8 @@ def _fetch_arxiv_metadata(
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining < 1.0:
+                    if skipped is not None:
+                        skipped.set()
                     logger.info(
                         f"Metadata lookup skipped: deadline exceeded after gate wait "
                         f"(remaining: {remaining:.1f}s)"
@@ -1250,6 +1284,8 @@ def _fetch_arxiv_metadata(
             from ..arxiv_api import GateTimeout
 
             if isinstance(e, GateTimeout):
+                if skipped is not None:
+                    skipped.set()
                 logger.info(
                     f"Metadata lookup skipped: gate timeout after {gate_timeout:.1f}s wait for {paper_id}"
                 )
@@ -1579,58 +1615,124 @@ def _fetch_arxiv_metadata(
         return None
 
 
-def _persist_paper_metadata(
-    paper_id: str,
-    arxiv_result=None,
-    title_hint: str | None = None,
-    arxiv_version: str | None = None,
-    deadline: float | None = None,
-) -> None:
-    """Write a sidecar from arXiv API metadata. Never fail the download.
+def _stamp(path: Path) -> tuple[int, int, int]:
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
-    Args:
-        paper_id: arXiv paper ID.
-        arxiv_result: Optional arXiv result object with metadata.
-        title_hint: Optional title hint (unused).
-        arxiv_version: Optional version string.
-        deadline: Optional wall-clock deadline (time.monotonic()) for metadata lookup.
-    """
+
+def _write_metadata(paper_id: str, metadata: dict[str, Any], path: Path) -> None:
+    save_paper_metadata(
+        bare_arxiv_id(paper_id),
+        title=metadata.get("title") or None,
+        authors=metadata.get("authors") or [],
+        published=metadata.get("published"),
+        extractor_version=EXTRACTOR_VERSION,
+        arxiv_version=arxiv_version_suffix(paper_id) or metadata.get("arxiv_version"),
+        path=path,
+    )
+
+
+def _cache_download(
+    paper_id: str, markdown: Path, text: str, deadline: float, arxiv_result=None
+) -> _MetadataBackfill | None:
+    """Save the paper and its best-effort sidecar together in the original directory."""
+    sidecar = markdown.with_suffix(".meta.json")
+    with _cache_writes:
+        markdown.write_text(text, encoding="utf-8")
+        generation = _stamp(markdown)
+
     try:
+        skipped = threading.Event()
         metadata = None
         if arxiv_result is not None:
-            metadata = _metadata_from_arxiv_result(paper_id, arxiv_result)
-        if metadata is None:
-            # Storage uses the bare ID, but the metadata request must use
-            # the revision that was actually downloaded when one was specified.
-            metadata_id = (
-                f"{bare_arxiv_id(paper_id)}{arxiv_version}"
-                if arxiv_version
-                else paper_id
+            metadata = _metadata_from_arxiv_result(
+                bare_arxiv_id(paper_id), arxiv_result
             )
-            metadata = _fetch_arxiv_metadata(metadata_id, deadline)
         if metadata is None:
-            # Prefer null fields over HTML-scraped / truncated titles.
-            metadata = {
-                "title": None,
-                "authors": [],
-                "published": None,
-            }
-        version = (
-            arxiv_version
-            or (metadata.get("arxiv_version") if metadata else None)
-            or arxiv_version_suffix(paper_id)
-        )
-        save_paper_metadata(
-            paper_id,
-            title=metadata.get("title") or None,
-            authors=metadata.get("authors") or [],
-            published=metadata.get("published"),
-            extractor_version=EXTRACTOR_VERSION,
-            arxiv_version=version,
-            path=get_paper_path(paper_id, ".meta.json"),
-        )
+            # Storage uses the bare ID, but the API must use the requested revision.
+            metadata = _fetch_arxiv_metadata(paper_id, deadline, skipped=skipped)
+
+        with _cache_writes:
+            if _stamp(markdown) != generation:
+                return None  # Another download superseded this one.
+            # Prefer empty fields to an HTML-scraped or truncated title.
+            _write_metadata(paper_id, metadata or {}, sidecar)
+            if skipped.is_set():
+                return _MetadataBackfill(
+                    paper_id, markdown, (generation, _stamp(sidecar))
+                )
     except Exception:
         logger.warning("Failed to persist metadata for %s", paper_id, exc_info=True)
+    return None
+
+
+def _backfill_one(item: _MetadataBackfill) -> None:
+    """Make one bounded lookup through the shared gate, never retry an HTTP error."""
+    sidecar = item.markdown.with_suffix(".meta.json")
+    if (_stamp(item.markdown), _stamp(sidecar)) != item.stamp:
+        return
+    deadline = time.monotonic() + min(8.0, float(settings.ARXIV_MAX_TOTAL_TIME))
+    metadata = _fetch_arxiv_metadata(item.paper_id, deadline)
+    if not metadata:
+        return
+
+    # Never leave partially written JSON or replace a newer download's sidecar.
+    with tempfile.NamedTemporaryFile(dir=sidecar.parent, delete=False) as tmp:
+        pending = Path(tmp.name)
+    try:
+        _write_metadata(item.paper_id, metadata, pending)
+        with _cache_writes:
+            if (_stamp(item.markdown), _stamp(sidecar)) == item.stamp:
+                pending.replace(sidecar)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+async def _drain_metadata() -> None:
+    global _metadata_worker
+    try:
+        while _pending_metadata:
+            item = _pending_metadata.pop(next(iter(_pending_metadata)))
+            try:
+                await asyncio.to_thread(_backfill_one, item)
+            except FileNotFoundError:
+                pass  # The paper was removed while queued or during the lookup.
+            except Exception:
+                logger.warning(
+                    "Metadata backfill failed for %s", item.paper_id, exc_info=True
+                )
+    finally:
+        _metadata_worker = None
+
+
+def _queue_metadata(item: _MetadataBackfill) -> None:
+    """Coalesce by destination and keep at most one short-lived worker."""
+    global _metadata_worker
+    if (
+        item.markdown not in _pending_metadata
+        and len(_pending_metadata) >= _MAX_PENDING_METADATA
+    ):
+        return
+    _pending_metadata[item.markdown] = item
+    if _metadata_worker is None:
+        _metadata_worker = asyncio.create_task(_drain_metadata())
+
+
+async def _download_html(paper_id: str, md_path: Path, deadline: float) -> str | None:
+    global _html_active, _html_overlap
+    _html_active += 1
+    _html_overlap = _html_active > 1
+    try:
+        text = await asyncio.to_thread(_fetch_html_content, paper_id, deadline)
+        if text is not None:
+            item = await asyncio.to_thread(
+                _cache_download, paper_id, md_path, text, deadline
+            )
+            if item and _html_overlap:
+                _queue_metadata(item)
+        return text
+    finally:
+        _html_active -= 1
 
 
 # ---------------------------------------------------------------------------
@@ -1742,19 +1844,9 @@ async def handle_download(arguments: Dict[str, Any]) -> List[types.TextContent]:
                 ]
 
         # --- Try HTML endpoint first ---
-        html_text = await asyncio.to_thread(_fetch_html_content, paper_id, deadline)
+        html_text = await _download_html(paper_id, md_path, deadline)
 
         if html_text is not None:
-            # Save to cache under the bare ID
-            md_path.write_text(html_text, encoding="utf-8")
-            await asyncio.to_thread(
-                _persist_paper_metadata,
-                storage_id,
-                None,
-                None,
-                requested_version,
-                deadline,
-            )
             _cleanup_versioned_aliases(storage_id)
             # Best-effort index; the tracked task is drained at shutdown.
             _track_index_task(_run_index_by_id(storage_id))
@@ -1809,15 +1901,8 @@ async def handle_download(arguments: Dict[str, Any]) -> List[types.TextContent]:
             _fetch_pdf_content, paper_id, deadline
         )
 
-        # Save to cache under the bare ID
-        md_path.write_text(markdown, encoding="utf-8")
         await asyncio.to_thread(
-            _persist_paper_metadata,
-            storage_id,
-            arxiv_result,
-            None,
-            requested_version,
-            deadline,
+            _cache_download, paper_id, md_path, markdown, deadline, arxiv_result
         )
         _cleanup_versioned_aliases(storage_id)
 

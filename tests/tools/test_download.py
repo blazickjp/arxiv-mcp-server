@@ -288,10 +288,10 @@ async def test_metadata_honors_remaining_deadline_after_html(mocker, temp_storag
 
     real_fetch_metadata = download_module._fetch_arxiv_metadata
 
-    def track_metadata_call(paper_id, deadline=None):
+    def track_metadata_call(paper_id, deadline=None, **kwargs):
         metadata_args["deadline"] = deadline
         # Call real implementation which should skip
-        return real_fetch_metadata(paper_id, deadline)
+        return real_fetch_metadata(paper_id, deadline, **kwargs)
 
     mocker.patch.object(
         download_module, "_fetch_arxiv_metadata", side_effect=track_metadata_call
