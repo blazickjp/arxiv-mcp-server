@@ -16,8 +16,16 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
-        # Pin the supported Apple Silicon image to avoid latest-image drift.
+        # Pin supported Apple Silicon images to avoid latest-image drift.
         os: [ubuntu-latest, windows-latest, macos-15]
+        # Exercise Python 3.12 on the newer ARM image after repeated
+        # pre-execution cancellations on macos-15.
+        exclude:
+          - python-version: "3.12"
+            os: macos-15
+        include:
+          - python-version: "3.12"
+            os: macos-26
 
     runs-on: ${{ matrix.os }}
 
