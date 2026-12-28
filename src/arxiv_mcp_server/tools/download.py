@@ -7,9 +7,11 @@ import asyncio
 import httpx
 import random
 import requests
+import tempfile
 import time
 from html.parser import HTMLParser
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Any, List
 import mcp.types as types
@@ -31,6 +33,7 @@ from .arxiv_ids import (
     logical_arxiv_id_from_stem,
     parse_arxiv_id,
 )
+from .cache_lock import CACHE_LOCK
 from .list_papers import resolve_stored_stem
 from .list_papers import save_paper_metadata
 from .search import (
@@ -76,6 +79,32 @@ _index_semaphore: asyncio.Semaphore | None = None
 _index_tasks: set[asyncio.Task[None]] = set()
 # Fixed-size lock striping bounds memory while preventing same-paper PDF races.
 _pdf_conversion_locks = tuple(threading.Lock() for _ in range(64))
+
+# A burst shares the foreground gate. Remember the overlap until the last
+# download finishes, even if all of its peers have already returned.
+_html_active = 0
+_html_overlap = False
+_MAX_PENDING_METADATA = 8
+# Serialize the final stamp check and commit with foreground cache writes.
+# Never hold this lock across a network operation.
+_cache_writes = CACHE_LOCK
+_metadata_worker: asyncio.Task[None] | None = None
+
+
+@dataclass(frozen=True)
+class _MetadataBackfill:
+    paper_id: str  # exact requested revision, not the bare cache key
+    markdown: Path
+    stamp: tuple[tuple[int, int, int], tuple[int, int, int]]
+
+
+@dataclass(frozen=True)
+class _CacheDownloadResult:
+    version: str | None
+    backfill: _MetadataBackfill | None = None
+
+
+_pending_metadata: dict[Path, _MetadataBackfill] = {}
 
 
 def _get_index_semaphore() -> asyncio.Semaphore:
@@ -131,8 +160,12 @@ def _track_index_task(coroutine) -> None:
 
 
 async def shutdown_background_tasks() -> None:
-    """Wait for owned indexing workers before releasing shared resources."""
-    global _index_semaphore
+    """Discard queued lookups and drain only the in-flight lookup and indexers."""
+    global _index_semaphore, _metadata_worker
+    _pending_metadata.clear()
+    if _metadata_worker is not None:
+        await asyncio.gather(_metadata_worker, return_exceptions=True)
+        _metadata_worker = None
     tasks = list(_index_tasks)
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -622,29 +655,30 @@ def _version_from_arxiv_result(paper) -> str | None:
 
 def _cleanup_versioned_aliases(storage_id: str) -> None:
     """Remove legacy versioned ``.md`` / sidecar files for the same bare ID."""
-    storage = get_paper_path(storage_id, ".md").parent
-    if not storage.exists():
-        return
-    for path in storage.iterdir():
-        if not path.is_file():
-            continue
-        stem = path.name
-        # Handle both ``id.md`` and ``id.meta.json``
-        if stem.endswith(".meta.json"):
-            paper_stem = stem[: -len(".meta.json")]
-        elif path.suffix == ".md":
-            paper_stem = path.stem
-        else:
-            continue
-        logical_stem = logical_arxiv_id_from_stem(paper_stem)
-        if logical_stem == storage_id:
-            continue
-        if bare_arxiv_id(logical_stem) != storage_id:
-            continue
-        try:
-            path.unlink()
-        except OSError:
-            logger.warning("Could not remove legacy alias %s", path)
+    with _cache_writes:
+        storage = get_paper_path(storage_id, ".md").parent
+        if not storage.exists():
+            return
+        for path in storage.iterdir():
+            if not path.is_file():
+                continue
+            stem = path.name
+            # Handle both ``id.md`` and ``id.meta.json``
+            if stem.endswith(".meta.json"):
+                paper_stem = stem[: -len(".meta.json")]
+            elif path.suffix == ".md":
+                paper_stem = path.stem
+            else:
+                continue
+            logical_stem = logical_arxiv_id_from_stem(paper_stem)
+            if logical_stem == storage_id:
+                continue
+            if bare_arxiv_id(logical_stem) != storage_id:
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                logger.warning("Could not remove legacy alias %s", path)
 
 
 def _cache_satisfies_request(storage_stem: str, requested_id: str) -> bool:
@@ -673,21 +707,22 @@ def _would_downgrade_cached_version(storage_stem: str, requested_id: str) -> boo
     return arxiv_version_number(req_ver) < arxiv_version_number(stored_ver)
 
 
-def _response_version_fields(
-    storage_stem: str, *, fallback_version: str | None = None
-) -> Dict[str, Any]:
-    """Build ``arxiv_version`` / ``versioned_id`` fields for tool responses."""
-    bare = bare_arxiv_id(storage_stem)
-    version = (
-        _read_arxiv_version(storage_stem)
-        or fallback_version
-        or arxiv_version_suffix(storage_stem)
+def _known_version_fields(paper_id: str, version: str | None) -> Dict[str, Any]:
+    """Build version fields for the text actually returned to the caller."""
+    if not version:
+        return {}
+    return {
+        "arxiv_version": version,
+        "versioned_id": f"{bare_arxiv_id(paper_id)}{version}",
+    }
+
+
+def _response_version_fields(storage_stem: str) -> Dict[str, Any]:
+    """Build version fields for a cached response."""
+    return _known_version_fields(
+        storage_stem,
+        _read_arxiv_version(storage_stem) or arxiv_version_suffix(storage_stem),
     )
-    fields: Dict[str, Any] = {}
-    if version:
-        fields["arxiv_version"] = version
-        fields["versioned_id"] = f"{bare}{version}"
-    return fields
 
 
 def _wants_force_refresh(arguments: Dict[str, Any]) -> bool:
@@ -883,6 +918,38 @@ def _fetch_html_content(paper_id: str, deadline: float) -> str | None:
     return None
 
 
+class _FetchedHTML(str):
+    """Extracted text that also records the ID of the fetched arXiv revision."""
+
+    paper_id: str
+
+    def __new__(cls, text: str, paper_id: str):
+        value = super().__new__(cls, text)
+        value.paper_id = paper_id
+        return value
+
+
+def _html_wrapper_paper_id(html: str) -> str | None:
+    """Read arXiv's version watermark outside the author-supplied article.
+
+    The bare HTML URL need not redirect to a versioned URL. When the wrapper
+    reports one, pin the later Atom lookup to that revision. Do not infer a
+    version from citations or anything inside the article.
+    """
+    article = re.search(r"<article\b", html, flags=re.IGNORECASE)
+    if article is None:
+        return None
+    watermark = re.search(
+        r"<div\b[^>]*\bid\s*=\s*[\"']watermark-tr[\"'][^>]*>\s*arXiv:\s*([^\s<]+)",
+        html[: article.start()],
+        flags=re.IGNORECASE,
+    )
+    if watermark is None:
+        return None
+    paper_id = parse_arxiv_id(watermark.group(1))
+    return paper_id if paper_id and arxiv_version_suffix(paper_id) else None
+
+
 def _fetch_html_content_single_attempt(
     paper_id: str, timeout_seconds: float
 ) -> str | None:
@@ -904,8 +971,20 @@ def _fetch_html_content_single_attempt(
 
     response = httpx.get(url, timeout=timeout, follow_redirects=True)
     if response.status_code == 200:
+        fetched_id = _html_wrapper_paper_id(response.text)
+        if fetched_id and (
+            bare_arxiv_id(fetched_id).lower() != bare_arxiv_id(paper_id).lower()
+            or (
+                arxiv_version_suffix(paper_id)
+                and fetched_id.lower() != paper_id.lower()
+            )
+        ):
+            logger.warning(
+                "HTML revision did not match requested paper %s; trying PDF", paper_id
+            )
+            return None
         logger.info(f"HTML fetch succeeded for {paper_id}")
-        return _html_to_text(response.text)
+        return _FetchedHTML(_html_to_text(response.text), fetched_id or paper_id)
     elif response.status_code == 404:
         logger.info(f"HTML not available for {paper_id}, will try PDF")
         return None
@@ -1141,7 +1220,10 @@ def _metadata_from_arxiv_result(paper_id: str, paper) -> dict[str, Any]:
 
 
 def _fetch_arxiv_metadata(
-    paper_id: str, deadline: float | None = None
+    paper_id: str,
+    deadline: float | None = None,
+    *,
+    skipped: threading.Event | None = None,
 ) -> dict[str, Any] | None:
     """Best-effort arXiv metadata lookup used after an HTML download.
 
@@ -1157,23 +1239,22 @@ def _fetch_arxiv_metadata(
                   enforces the remaining budget across gate acquisition, request
                   connect, and streaming read with both per-chunk checks and a
                   watchdog timer.
+        skipped: Set only for gate contention before any HTTP attempt.
     """
     import requests
     from datetime import datetime
 
     try:
-        # Check if we have enough time budget remaining before attempting gate acquisition.
-        # The pre-gate check uses seconds_until_next_slot() which is advisory (unlocked),
-        # so the actual gate wait could be longer if another request starts. Worst case:
-        # another request acquires the gate just after our check, so we wait up to
-        # min_interval (3s). The post-gate recheck below skips if that causes overrun.
+        # Another request can start after this estimate. run_sync checks the
+        # actual spacing under the lock, reserving time for the HTTP attempt.
         if deadline is not None:
             pending_wait = ARXIV_RATE_LIMITER.seconds_until_next_slot()
             remaining = deadline - time.monotonic()
             min_attempt_time = 1.0
-            # Also check gate timeout if available
             gate_timeout = max(0.0, remaining - min_attempt_time)
             if remaining < pending_wait + min_attempt_time:
+                if skipped is not None and pending_wait > 0:
+                    skipped.set()
                 logger.info(
                     "Metadata lookup skipped: insufficient time budget "
                     f"(need {pending_wait + min_attempt_time:.1f}s, have {remaining:.1f}s)"
@@ -1189,6 +1270,8 @@ def _fetch_arxiv_metadata(
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining < 1.0:
+                    if skipped is not None:
+                        skipped.set()
                     logger.info(
                         f"Metadata lookup skipped: deadline exceeded after gate wait "
                         f"(remaining: {remaining:.1f}s)"
@@ -1250,8 +1333,10 @@ def _fetch_arxiv_metadata(
             from ..arxiv_api import GateTimeout
 
             if isinstance(e, GateTimeout):
+                if skipped is not None:
+                    skipped.set()
                 logger.info(
-                    f"Metadata lookup skipped: gate timeout after {gate_timeout:.1f}s wait for {paper_id}"
+                    f"Metadata lookup skipped: no API slot within {gate_timeout:.1f}s for {paper_id}"
                 )
                 return None
             raise
@@ -1579,58 +1664,157 @@ def _fetch_arxiv_metadata(
         return None
 
 
-def _persist_paper_metadata(
-    paper_id: str,
-    arxiv_result=None,
-    title_hint: str | None = None,
-    arxiv_version: str | None = None,
-    deadline: float | None = None,
-) -> None:
-    """Write a sidecar from arXiv API metadata. Never fail the download.
+def _stamp(path: Path) -> tuple[int, int, int]:
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
-    Args:
-        paper_id: arXiv paper ID.
-        arxiv_result: Optional arXiv result object with metadata.
-        title_hint: Optional title hint (unused).
-        arxiv_version: Optional version string.
-        deadline: Optional wall-clock deadline (time.monotonic()) for metadata lookup.
+
+def _write_metadata(paper_id: str, metadata: dict[str, Any], path: Path) -> None:
+    save_paper_metadata(
+        bare_arxiv_id(paper_id),
+        title=metadata.get("title") or None,
+        authors=metadata.get("authors") or [],
+        published=metadata.get("published"),
+        extractor_version=EXTRACTOR_VERSION,
+        arxiv_version=arxiv_version_suffix(paper_id) or metadata.get("arxiv_version"),
+        path=path,
+    )
+
+
+def _cache_download(
+    paper_id: str, markdown: Path, text: str, deadline: float, arxiv_result=None
+) -> _CacheDownloadResult:
+    """Store fresh text, provisional version and best-effort metadata.
+
+    Return the downloaded revision, not the version of a concurrent writer.
+    The provisional sidecar prevents cache reads from associating new text with
+    the old version while a metadata request is still in flight.
     """
+    sidecar = markdown.with_suffix(".meta.json")
+    version = arxiv_version_suffix(paper_id)
+    if version is None and arxiv_result is not None:
+        version = _version_from_arxiv_result(arxiv_result)
+    with _cache_writes:
+        markdown.write_text(text, encoding="utf-8")
+        generation = _stamp(markdown)
+        try:
+            # Remove the previous generation even if saving new metadata fails.
+            sidecar.unlink(missing_ok=True)
+            _write_metadata(paper_id, {"arxiv_version": version}, sidecar)
+        except OSError:
+            logger.warning(
+                "Could not write provisional paper metadata for %s", paper_id
+            )
+
     try:
+        skipped = threading.Event()
         metadata = None
         if arxiv_result is not None:
-            metadata = _metadata_from_arxiv_result(paper_id, arxiv_result)
-        if metadata is None:
-            # Storage uses the bare ID, but the metadata request must use
-            # the revision that was actually downloaded when one was specified.
-            metadata_id = (
-                f"{bare_arxiv_id(paper_id)}{arxiv_version}"
-                if arxiv_version
-                else paper_id
+            metadata = _metadata_from_arxiv_result(
+                bare_arxiv_id(paper_id), arxiv_result
             )
-            metadata = _fetch_arxiv_metadata(metadata_id, deadline)
         if metadata is None:
-            # Prefer null fields over HTML-scraped / truncated titles.
-            metadata = {
-                "title": None,
-                "authors": [],
-                "published": None,
-            }
-        version = (
-            arxiv_version
-            or (metadata.get("arxiv_version") if metadata else None)
-            or arxiv_version_suffix(paper_id)
-        )
-        save_paper_metadata(
-            paper_id,
-            title=metadata.get("title") or None,
-            authors=metadata.get("authors") or [],
-            published=metadata.get("published"),
-            extractor_version=EXTRACTOR_VERSION,
-            arxiv_version=version,
-            path=get_paper_path(paper_id, ".meta.json"),
-        )
+            # Storage uses the bare ID, but the API must use the requested revision.
+            metadata = _fetch_arxiv_metadata(paper_id, deadline, skipped=skipped)
+        version = version or (metadata or {}).get("arxiv_version")
+
+        with _cache_writes:
+            if _stamp(markdown) != generation:
+                return _CacheDownloadResult(version)  # Superseded by another download.
+            # Prefer empty fields to an HTML-scraped or truncated title.
+            _write_metadata(paper_id, metadata or {}, sidecar)
+            # A future latest-version lookup cannot identify an older bare
+            # download. Queue only when the fetched revision is actually known.
+            if skipped.is_set() and arxiv_version_suffix(paper_id):
+                return _CacheDownloadResult(
+                    version,
+                    _MetadataBackfill(
+                        paper_id, markdown, (generation, _stamp(sidecar))
+                    ),
+                )
     except Exception:
         logger.warning("Failed to persist metadata for %s", paper_id, exc_info=True)
+    return _CacheDownloadResult(version)
+
+
+def _backfill_one(item: _MetadataBackfill) -> None:
+    """Make one bounded lookup through the shared gate, never retry an HTTP error."""
+    sidecar = item.markdown.with_suffix(".meta.json")
+    if (_stamp(item.markdown), _stamp(sidecar)) != item.stamp:
+        return
+    deadline = time.monotonic() + min(8.0, float(settings.ARXIV_MAX_TOTAL_TIME))
+    metadata = _fetch_arxiv_metadata(item.paper_id, deadline)
+    if not metadata:
+        return
+
+    # Never leave partially written JSON or replace a newer download's sidecar.
+    with tempfile.NamedTemporaryFile(dir=sidecar.parent, delete=False) as tmp:
+        pending = Path(tmp.name)
+    try:
+        _write_metadata(item.paper_id, metadata, pending)
+        with _cache_writes:
+            if (_stamp(item.markdown), _stamp(sidecar)) == item.stamp:
+                pending.replace(sidecar)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+async def _drain_metadata() -> None:
+    global _metadata_worker
+    try:
+        while _pending_metadata:
+            item = _pending_metadata.pop(next(iter(_pending_metadata)))
+            try:
+                await asyncio.to_thread(_backfill_one, item)
+            except FileNotFoundError:
+                pass  # The paper was removed while queued or during the lookup.
+            except Exception:
+                logger.warning(
+                    "Metadata backfill failed for %s", item.paper_id, exc_info=True
+                )
+    finally:
+        _metadata_worker = None
+
+
+def _queue_metadata(item: _MetadataBackfill) -> None:
+    """Coalesce by destination, rejecting stale completions before replacement."""
+    global _metadata_worker
+    with _cache_writes:
+        try:
+            sidecar = item.markdown.with_suffix(".meta.json")
+            if (_stamp(item.markdown), _stamp(sidecar)) != item.stamp:
+                return
+        except OSError:
+            return
+        if (
+            item.markdown not in _pending_metadata
+            and len(_pending_metadata) >= _MAX_PENDING_METADATA
+        ):
+            return
+        _pending_metadata[item.markdown] = item
+    if _metadata_worker is None:
+        _metadata_worker = asyncio.create_task(_drain_metadata())
+
+
+async def _download_html(
+    paper_id: str, md_path: Path, deadline: float
+) -> tuple[str, str | None] | None:
+    global _html_active, _html_overlap
+    _html_active += 1
+    _html_overlap = _html_active > 1
+    try:
+        text = await asyncio.to_thread(_fetch_html_content, paper_id, deadline)
+        if text is None:
+            return None
+        fetched_id = getattr(text, "paper_id", paper_id)
+        cached = await asyncio.to_thread(
+            _cache_download, fetched_id, md_path, text, deadline
+        )
+        if cached.backfill and _html_overlap:
+            _queue_metadata(cached.backfill)
+        return text, cached.version
+    finally:
+        _html_active -= 1
 
 
 # ---------------------------------------------------------------------------
@@ -1674,87 +1858,81 @@ async def handle_download(arguments: Dict[str, Any]) -> List[types.TextContent]:
 
         # --- Cache hit: bare key (via get_paper_path) or legacy alias ---
         if not force:
-            resolved = None
-            if md_path.exists() and _cache_satisfies_request(storage_id, paper_id):
-                resolved = storage_id
-            else:
-                # Legacy versioned filenames still live under STORAGE_PATH.
-                legacy = resolve_stored_stem(paper_id, Path(settings.STORAGE_PATH))
-                if (
-                    legacy
-                    and legacy != storage_id
-                    and _cache_satisfies_request(legacy, paper_id)
-                ):
-                    resolved = legacy
-            if resolved:
-                content = get_paper_path(resolved, ".md").read_text(encoding="utf-8")
-                cache_payload = {
-                    "status": "success",
-                    "message": "Paper already available (returned from cache)",
-                    "paper_id": storage_id,
-                    "source": "cache",
-                }
-                cache_payload.update(_response_version_fields(resolved))
-                payload = add_content_payload(
-                    cache_payload,
-                    content,
-                    arguments,
-                    CONTENT_WARNING,
-                )
-                return [
-                    types.TextContent(
-                        type="text",
-                        text=json.dumps(payload),
+            with _cache_writes:
+                resolved = None
+                if md_path.exists() and _cache_satisfies_request(storage_id, paper_id):
+                    resolved = storage_id
+                else:
+                    # Legacy versioned filenames still live under STORAGE_PATH.
+                    legacy = resolve_stored_stem(paper_id, Path(settings.STORAGE_PATH))
+                    if (
+                        legacy
+                        and legacy != storage_id
+                        and _cache_satisfies_request(legacy, paper_id)
+                    ):
+                        resolved = legacy
+                if resolved:
+                    content = get_paper_path(resolved, ".md").read_text(
+                        encoding="utf-8"
                     )
-                ]
+                    cache_payload = {
+                        "status": "success",
+                        "message": "Paper already available (returned from cache)",
+                        "paper_id": storage_id,
+                        "source": "cache",
+                    }
+                    cache_payload.update(_response_version_fields(resolved))
+                    payload = add_content_payload(
+                        cache_payload,
+                        content,
+                        arguments,
+                        CONTENT_WARNING,
+                    )
+                    return [
+                        types.TextContent(
+                            type="text",
+                            text=json.dumps(payload),
+                        )
+                    ]
 
-            # Bare-ID storage: refuse silent downgrade of a newer cached version
-            # (#206). Keep the newer content and return a clear cache status.
-            if md_path.exists() and _would_downgrade_cached_version(
-                storage_id, paper_id
-            ):
-                content = md_path.read_text(encoding="utf-8")
-                stored_ver = _read_arxiv_version(storage_id)
-                refuse_payload = {
-                    "status": "success",
-                    "message": (
-                        f"Kept newer cached version {stored_ver}; refused to "
-                        f"overwrite with older requested version "
-                        f"{requested_version} without force=true"
-                    ),
-                    "paper_id": storage_id,
-                    "source": "cache",
-                    "downgrade_refused": True,
-                    "requested_version": requested_version,
-                }
-                refuse_payload.update(_response_version_fields(storage_id))
-                payload = add_content_payload(
-                    refuse_payload,
-                    content,
-                    arguments,
-                    CONTENT_WARNING,
-                )
-                return [
-                    types.TextContent(
-                        type="text",
-                        text=json.dumps(payload),
+                # Bare-ID storage: refuse silent downgrade of a newer cached version
+                # (#206). Keep the newer content and return a clear cache status.
+                if md_path.exists() and _would_downgrade_cached_version(
+                    storage_id, paper_id
+                ):
+                    content = md_path.read_text(encoding="utf-8")
+                    stored_ver = _read_arxiv_version(storage_id)
+                    refuse_payload = {
+                        "status": "success",
+                        "message": (
+                            f"Kept newer cached version {stored_ver}; refused to "
+                            f"overwrite with older requested version "
+                            f"{requested_version} without force=true"
+                        ),
+                        "paper_id": storage_id,
+                        "source": "cache",
+                        "downgrade_refused": True,
+                        "requested_version": requested_version,
+                    }
+                    refuse_payload.update(_response_version_fields(storage_id))
+                    payload = add_content_payload(
+                        refuse_payload,
+                        content,
+                        arguments,
+                        CONTENT_WARNING,
                     )
-                ]
+                    return [
+                        types.TextContent(
+                            type="text",
+                            text=json.dumps(payload),
+                        )
+                    ]
 
         # --- Try HTML endpoint first ---
-        html_text = await asyncio.to_thread(_fetch_html_content, paper_id, deadline)
+        html_result = await _download_html(paper_id, md_path, deadline)
 
-        if html_text is not None:
-            # Save to cache under the bare ID
-            md_path.write_text(html_text, encoding="utf-8")
-            await asyncio.to_thread(
-                _persist_paper_metadata,
-                storage_id,
-                None,
-                None,
-                requested_version,
-                deadline,
-            )
+        if html_result is not None:
+            html_text, html_version = html_result
             _cleanup_versioned_aliases(storage_id)
             # Best-effort index; the tracked task is drained at shutdown.
             _track_index_task(_run_index_by_id(storage_id))
@@ -1764,9 +1942,7 @@ async def handle_download(arguments: Dict[str, Any]) -> List[types.TextContent]:
                 "paper_id": storage_id,
                 "source": "html",
             }
-            html_payload.update(
-                _response_version_fields(storage_id, fallback_version=requested_version)
-            )
+            html_payload.update(_known_version_fields(storage_id, html_version))
             payload = add_content_payload(
                 html_payload,
                 html_text,
@@ -1809,15 +1985,8 @@ async def handle_download(arguments: Dict[str, Any]) -> List[types.TextContent]:
             _fetch_pdf_content, paper_id, deadline
         )
 
-        # Save to cache under the bare ID
-        md_path.write_text(markdown, encoding="utf-8")
-        await asyncio.to_thread(
-            _persist_paper_metadata,
-            storage_id,
-            arxiv_result,
-            None,
-            requested_version,
-            deadline,
+        pdf_cached = await asyncio.to_thread(
+            _cache_download, paper_id, md_path, markdown, deadline, arxiv_result
         )
         _cleanup_versioned_aliases(storage_id)
 
@@ -1830,13 +1999,7 @@ async def handle_download(arguments: Dict[str, Any]) -> List[types.TextContent]:
             "paper_id": storage_id,
             "source": "pdf",
         }
-        pdf_payload.update(
-            _response_version_fields(
-                storage_id,
-                fallback_version=requested_version
-                or _version_from_arxiv_result(arxiv_result),
-            )
-        )
+        pdf_payload.update(_known_version_fields(storage_id, pdf_cached.version))
         payload = add_content_payload(
             pdf_payload,
             markdown,

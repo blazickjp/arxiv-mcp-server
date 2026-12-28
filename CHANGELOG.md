@@ -5,6 +5,23 @@ All notable changes to arxiv-mcp-server will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.4] - 2026-12-28
+
+### Fixed
+
+- Normalize naive and offset-aware watch timestamps to UTC before comparison ([#317](https://github.com/blazickjp/arxiv-mcp-server/pull/317)).
+- Accept arXiv abstract and PDF links with query strings or fragments, preserving legacy IDs and revision suffixes ([#318](https://github.com/blazickjp/arxiv-mcp-server/pull/318)).
+- Recognize LaTeX headings with optional short titles ([#319](https://github.com/blazickjp/arxiv-mcp-server/pull/319)); the long title is used in the outline and section lookups.
+- Bound gate acquisition and request spacing by the same wait budget, without consuming a request slot if it cannot be used ([#320](https://github.com/blazickjp/arxiv-mcp-server/pull/320)).
+- Keep split inline list labels from displacing real Markdown headings, including the Llama 2 Pretraining section ([#321](https://github.com/blazickjp/arxiv-mcp-server/pull/321)). Other parser limitations in #286 remain open. Refresh cached outline IDs when affected.
+- Backfill metadata skipped before HTTP during overlapping HTML downloads using one bounded worker and the existing shared gate ([#322](https://github.com/blazickjp/arxiv-mcp-server/pull/322)). No extra requests on ordinary cache reads or retries after metadata HTTP failures. A known revision is required before queuing; the worker discards stale generations, and fresh text is not labeled with a prior revision while metadata is pending. HTML wrapper revision evidence pins the metadata lookup when available.
+
+- Keep optional PDF and ML dependency diagnostics off the stdio JSON-RPC stream, including native stdout writes and background shutdown.
+
+### Compatibility
+
+- Tool names, schemas and the seven prompts remain unchanged. MCP SDK v1 is retained; migration to v2 is separate.
+
 ## [0.8.3] - 2026-12-24
 
 ### Fixed

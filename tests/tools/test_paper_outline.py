@@ -2121,6 +2121,35 @@ def test_daop_guards_golden_outline():
     assert "27.07" not in titles
 
 
+@pytest.mark.parametrize("marker", ["2.", "2"])
+def test_split_list_label_does_not_take_next_section_number(marker):
+    """A comma after an inline label continues the list item, not a new section."""
+    md = f"""1
+Introduction
+We compare two models:
+1.
+Base Model
+, trained on the original dataset.
+{marker}
+Chat Model
+, tuned for dialogue.
+
+2
+Pretraining
+Training details follow.
+2.1
+Training Data
+We use the same corpus.
+"""
+    sections = parse_markdown_sections(md)
+    assert [(s.section_id, s.title) for s in sections] == [
+        ("1", "Introduction"),
+        ("2", "Pretraining"),
+        ("2.1", "Training Data"),
+    ]
+    assert sections[0].end == sections[1].start == md.index("2\nPretraining")
+
+
 def test_sequence_check_applied_to_period_form_split_numbers():
     """Sequence check prevents period-form body lists from being promoted.
 

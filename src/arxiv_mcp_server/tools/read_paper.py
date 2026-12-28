@@ -14,6 +14,7 @@ from .arxiv_ids import (
     parse_arxiv_id,
 )
 from .content import add_content_payload, CONTENT_WARNING
+from .cache_lock import CACHE_LOCK
 from .list_papers import (
     _sidecar_arxiv_version,
     cached_storage_labels,
@@ -104,35 +105,36 @@ async def handle_read_paper(arguments: Dict[str, Any]) -> List[types.TextContent
             # that still match an on-disk stem via resolve.
             paper_id = normalize_arxiv_id(raw_id)
 
-        storage = Path(settings.STORAGE_PATH)
-        resolved = resolve_stored_stem(paper_id, storage) if paper_id else None
-        if resolved is None:
-            display = paper_id or (
-                raw_id.strip() if isinstance(raw_id, str) else raw_id
-            )
-            return [
-                types.TextContent(
-                    type="text",
-                    text=json.dumps(
-                        {
-                            "status": "error",
-                            "message": _missing_paper_message(
-                                display, paper_id, storage
-                            ),
-                        }
-                    ),
+        with CACHE_LOCK:
+            storage = Path(settings.STORAGE_PATH)
+            resolved = resolve_stored_stem(paper_id, storage) if paper_id else None
+            if resolved is None:
+                display = paper_id or (
+                    raw_id.strip() if isinstance(raw_id, str) else raw_id
                 )
-            ]
+                return [
+                    types.TextContent(
+                        type="text",
+                        text=json.dumps(
+                            {
+                                "status": "error",
+                                "message": _missing_paper_message(
+                                    display, paper_id, storage
+                                ),
+                            }
+                        ),
+                    )
+                ]
 
-        # Get paper content
-        content = (storage / f"{filesystem_arxiv_stem(resolved)}.md").read_text(
-            encoding="utf-8"
-        )
+            # Get paper content
+            content = (storage / f"{filesystem_arxiv_stem(resolved)}.md").read_text(
+                encoding="utf-8"
+            )
 
-        bare = bare_arxiv_id(resolved)
-        version = _sidecar_arxiv_version(resolved, storage) or arxiv_version_suffix(
-            resolved
-        )
+            bare = bare_arxiv_id(resolved)
+            version = _sidecar_arxiv_version(resolved, storage) or arxiv_version_suffix(
+                resolved
+            )
         read_payload = {
             "status": "success",
             "paper_id": bare,

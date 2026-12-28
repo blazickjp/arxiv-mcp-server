@@ -162,3 +162,106 @@ def test_http_initialization_reports_server_package_version():
     http = server_module.server.create_initialization_options()
     assert http.server_name == stdio.server_name
     assert http.server_version == stdio.server_version == Settings().APP_VERSION
+
+
+def test_stdio_stdout_contains_only_protocol_messages(tmp_path):
+    """An optional dependency can print both Python and native stdout warnings."""
+    import json
+    import os
+    import queue
+    import subprocess
+    import sys
+    import threading
+
+    fixture = r"""
+import asyncio, os
+from arxiv_mcp_server import server
+original = server.handle_list_papers
+async def noisy(args):
+    print('PYTHON TOOL WARNING', flush=True)
+    os.write(1, b'NATIVE TOOL WARNING\n')
+    return await original(args)
+async def noisy_shutdown():
+    print('SHUTDOWN WARNING', flush=True)
+server.handle_list_papers = noisy
+server.shutdown_background_tasks = noisy_shutdown
+asyncio.run(server.main())
+"""
+    env = os.environ.copy()
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), TRANSPORT="stdio")
+    messages = queue.Queue()
+    with subprocess.Popen(
+        [sys.executable, "-c", fixture, "--storage-path", str(tmp_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    ) as process:
+
+        def collect():
+            for line in process.stdout:
+                messages.put(line)
+
+        reader = threading.Thread(target=collect, daemon=True)
+        reader.start()
+
+        def send(msg):
+            process.stdin.write(json.dumps(msg) + "\n")
+            process.stdin.flush()
+
+        def receive(ident):
+            while True:
+                line = messages.get(timeout=10)
+                data = json.loads(line)  # any stray warning is a protocol failure
+                if data.get("id") == ident:
+                    return data
+
+        try:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"},
+                    },
+                }
+            )
+            init = receive(1)
+            assert "result" in init
+            send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "list_papers", "arguments": {}},
+                }
+            )
+            result = receive(2)
+            assert not result["result"].get("isError")
+            assert (
+                json.loads(result["result"]["content"][0]["text"])["total_papers"] == 0
+            )
+            process.stdin.close()
+            assert process.wait(timeout=10) == 0
+            reader.join(timeout=2)
+            while not messages.empty():
+                json.loads(messages.get_nowait())
+            stderr = process.stderr.read()
+            assert all(
+                msg in stderr
+                for msg in (
+                    "PYTHON TOOL WARNING",
+                    "NATIVE TOOL WARNING",
+                    "SHUTDOWN WARNING",
+                )
+            )
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=10)
