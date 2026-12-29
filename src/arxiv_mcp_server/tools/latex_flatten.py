@@ -70,11 +70,22 @@ def _resolve_include(
     *,
     kind: str = "input",
     files: dict[str, str] | None = None,
+    input_dirs: tuple[str, ...] = (),
 ) -> str | None:
-    """Resolve one-arg \\input/\\include or two-arg import-package paths."""
+    """Resolve one-arg \\input/\\include or two-arg import-package paths.
+
+    TeX looks up one-arg paths from ``input_dirs``, not from the folder of the
+    file that holds the command. That folder is only tried last.
+    """
     current_dir = posixpath.dirname(current_file)
     if directory is None:
-        return _safe_member_candidate(current_dir, requested)
+        fallback = _safe_member_candidate(current_dir, requested)
+        if files is not None:
+            for input_dir in input_dirs:
+                candidate = _safe_member_candidate(input_dir, requested)
+                if candidate is not None and candidate in files:
+                    return candidate
+        return fallback
 
     if kind == "subimport":
         return _safe_member_candidate(current_dir, directory, requested)
@@ -317,6 +328,7 @@ def _flatten_source_with_unmatched(
 ) -> tuple[str, str, tuple[str, ...]]:
     """Flatten includes/imports and report commands that did not resolve."""
     main_file = max(files, key=lambda name: _main_file_score(name, files[name]))
+    main_dir = posixpath.dirname(main_file)
     output: list[str] = []
     output_chars = 0
     unmatched: list[str] = []
@@ -334,6 +346,7 @@ def _flatten_source_with_unmatched(
         stack: tuple[str, ...],
         depth: int,
         macros: dict[str, tuple[int, str]],
+        input_dirs: tuple[str, ...],
     ) -> None:
         text = files.get(name, "")
         if depth >= MAX_INCLUDE_DEPTH:
@@ -351,14 +364,20 @@ def _flatten_source_with_unmatched(
             arg1 = match.group("arg1")
             arg2 = match.group("arg2")
             kind = _TWO_ARG_IMPORT_KIND.get(command)
+            target_dirs = input_dirs
             if kind is None:
-                target = _resolve_include(name, arg1, files=files)
+                target = _resolve_include(
+                    name, arg1, files=files, input_dirs=input_dirs
+                )
             elif arg2 is None:
                 target = None
             else:
                 target = _resolve_include(name, arg2, arg1, kind=kind, files=files)
+                if target is not None:
+                    # Imported files look up their own inputs from the import path.
+                    target_dirs = (posixpath.dirname(target), main_dir)
             if target is not None and target in files and target not in stack:
-                expand(target, (*stack, target), depth + 1, macros)
+                expand(target, (*stack, target), depth + 1, macros, target_dirs)
             else:
                 snippet = re.sub(r"\s+", " ", match.group(0)).strip()
                 if snippet and snippet not in unmatched:
@@ -366,7 +385,7 @@ def _flatten_source_with_unmatched(
             cursor = match.end()
         emit(text[cursor:])
 
-    expand(main_file, (main_file,), 0, inherited)
+    expand(main_file, (main_file,), 0, inherited, (main_dir,))
     return "".join(output), main_file, tuple(unmatched)
 
 
