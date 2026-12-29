@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1126,6 +1127,18 @@ def _select_diverse_passages(
     return selected
 
 
+def _casefold_extra_positions(content: str) -> list[int]:
+    """Positions inserted by case folding, e.g. the second 's' of 'ß'."""
+    extras = []
+    pos = 0
+    for char in content:
+        width = len(char.casefold())
+        if width > 1:
+            extras.extend(range(pos + 1, pos + width))
+        pos += width
+    return extras
+
+
 def search_passages(
     content: str,
     sections: list[MdSection],
@@ -1147,6 +1160,8 @@ def search_passages(
         return []
 
     candidates: list[dict[str, Any]] = []
+    # Most papers need no coordinate conversion; only index inserted characters.
+    extras = _casefold_extra_positions(content) if len(haystack) != len(content) else []
     search_from = 0
     half = max(32, passage_chars // 2)
 
@@ -1154,7 +1169,13 @@ def search_passages(
         idx = haystack.find(needle, search_from)
         if idx < 0:
             break
-        match_end = idx + len(needle)
+        search_from = idx + len(needle)
+        match_end = search_from
+        if extras:
+            # Convert the first and last matched characters, then make the end
+            # exclusive again. This also covers a match inside one ligature.
+            idx -= bisect_right(extras, idx)
+            match_end -= bisect_right(extras, match_end - 1)
         excerpt_start = max(0, idx - half)
         excerpt_end = min(len(content), match_end + half)
         # Keep excerpt within passage_chars budget centered on the match.
@@ -1179,9 +1200,6 @@ def search_passages(
                 "excerpt_chars": len(excerpt),
             }
         )
-        # Advance past this match; nearby later hits become candidates for
-        # overlap/section filtering below.
-        search_from = match_end if match_end > search_from else search_from + 1
 
     return _select_diverse_passages(candidates, max_passages)
 
