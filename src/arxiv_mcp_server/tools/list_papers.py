@@ -9,6 +9,7 @@ import mcp.types as types
 from mcp.types import ToolAnnotations
 
 from ..config import Settings
+from .cache_lock import CACHE_LOCK
 from .arxiv_ids import (
     arxiv_version_number,
     arxiv_version_suffix,
@@ -281,35 +282,36 @@ def _version_fields_for_stem(
 
 def load_paper_metadata(paper_id: str) -> Dict[str, Any]:
     """Load local metadata for a stored paper without hitting the network."""
-    bare = bare_arxiv_id(paper_id)
-    stem = resolve_stored_stem(paper_id) or paper_id
-    path = paper_metadata_path(stem)
-    if path.exists():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("Ignoring unreadable metadata for %s: %s", paper_id, exc)
-        else:
-            if isinstance(data, dict):
-                authors = data.get("authors") or []
-                if not isinstance(authors, list):
-                    authors = []
-                payload = {
-                    "id": bare,
-                    "title": data.get("title") or None,
-                    "authors": [str(author) for author in authors],
-                    "published": data.get("published") or None,
-                }
-                payload.update(_version_fields_for_stem(stem, data))
-                return payload
-    payload = {
-        "id": bare,
-        "title": _title_from_markdown(stem),
-        "authors": [],
-        "published": None,
-    }
-    payload.update(_version_fields_for_stem(stem))
-    return payload
+    with CACHE_LOCK:
+        bare = bare_arxiv_id(paper_id)
+        stem = resolve_stored_stem(paper_id) or paper_id
+        path = paper_metadata_path(stem)
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning("Ignoring unreadable metadata for %s: %s", paper_id, exc)
+            else:
+                if isinstance(data, dict):
+                    authors = data.get("authors") or []
+                    if not isinstance(authors, list):
+                        authors = []
+                    payload = {
+                        "id": bare,
+                        "title": data.get("title") or None,
+                        "authors": [str(author) for author in authors],
+                        "published": data.get("published") or None,
+                    }
+                    payload.update(_version_fields_for_stem(stem, data))
+                    return payload
+        payload = {
+            "id": bare,
+            "title": _title_from_markdown(stem),
+            "authors": [],
+            "published": None,
+        }
+        payload.update(_version_fields_for_stem(stem))
+        return payload
 
 
 async def handle_list_papers(

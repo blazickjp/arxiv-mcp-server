@@ -27,6 +27,7 @@ from .arxiv_ids import (
     parse_arxiv_id,
 )
 from .content import add_content_payload, CONTENT_WARNING
+from .cache_lock import CACHE_LOCK
 from .list_papers import _sidecar_arxiv_version, resolve_stored_stem
 
 settings = Settings()
@@ -852,6 +853,17 @@ def parse_markdown_sections(content: str) -> list[MdSection]:
                         is_split_numbered = True
                     break
 
+        # HTML can split a list item into "2.", a bold label, then
+        # ", more text". Keep the label in the body so the real section
+        # can still use that number (#286).
+        if (
+            is_split_numbered
+            and index + consumed < len(lines_meta)
+            and lines_meta[index + consumed][1].lstrip().startswith(",")
+        ):
+            index += consumed
+            continue
+
         if matched is not None:
             level, title = matched
 
@@ -1008,23 +1020,24 @@ def _load_paper(
     ):
         return _error("invalid arXiv ID")
 
-    resolved = resolve_stored_stem(paper_id, Path(settings.STORAGE_PATH))
-    if resolved is None:
-        return _error(
-            f"Paper {paper_id} not found in storage. "
-            "You may need to download it first using download_paper.",
-            paper_id,
-        )
+    with CACHE_LOCK:
+        resolved = resolve_stored_stem(paper_id, Path(settings.STORAGE_PATH))
+        if resolved is None:
+            return _error(
+                f"Paper {paper_id} not found in storage. "
+                "You may need to download it first using download_paper.",
+                paper_id,
+            )
 
-    content = Path(
-        settings.STORAGE_PATH, f"{filesystem_arxiv_stem(resolved)}.md"
-    ).read_text(encoding="utf-8")
-    bare = bare_arxiv_id(resolved)
-    version = _sidecar_arxiv_version(
-        resolved, Path(settings.STORAGE_PATH)
-    ) or arxiv_version_suffix(resolved)
-    versioned = f"{bare}{version}" if version else None
-    return bare, version, versioned, content
+        content = Path(
+            settings.STORAGE_PATH, f"{filesystem_arxiv_stem(resolved)}.md"
+        ).read_text(encoding="utf-8")
+        bare = bare_arxiv_id(resolved)
+        version = _sidecar_arxiv_version(
+            resolved, Path(settings.STORAGE_PATH)
+        ) or arxiv_version_suffix(resolved)
+        versioned = f"{bare}{version}" if version else None
+        return bare, version, versioned, content
 
 
 def _coerce_max_sections(value: Any) -> int:

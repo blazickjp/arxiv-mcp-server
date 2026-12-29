@@ -7,8 +7,12 @@ This module implements an MCP server for interacting with arXiv.
 
 import json
 import logging
+import os
+import sys
+from contextlib import contextmanager
 from typing import Any, Dict, List
 
+import anyio
 import mcp.types as types
 import uvicorn
 from mcp.server import NotificationOptions, Server
@@ -228,10 +232,36 @@ def _transport_security_settings() -> TransportSecuritySettings:
     )
 
 
+@contextmanager
+def _protocol_stdout():
+    """Give only the MCP transport access to the original stdout descriptor.
+
+    Optional PDF/ML dependencies can print from Python or native code. A
+    contextlib-only stdout redirect would miss writes to the underlying file
+    descriptor, leaving non-JSON lines on the protocol stream.
+    """
+    sys.stdout.flush()
+    stdout_fd = sys.stdout.fileno()
+    with os.fdopen(os.dup(stdout_fd), "w", encoding="utf-8", newline="\n") as protocol:
+        os.dup2(sys.stderr.fileno(), stdout_fd)
+        try:
+            yield anyio.wrap_file(protocol)
+        finally:
+            try:
+                sys.stdout.flush()
+            finally:
+                os.dup2(protocol.fileno(), stdout_fd)
+
+
 async def _run_stdio() -> None:
-    """Run the MCP server over stdio."""
-    async with stdio_server() as streams:
-        await server.run(streams[0], streams[1], _initialization_options())
+    """Run MCP over private protocol stdout, including worker cleanup."""
+    with _protocol_stdout() as stdout:
+        try:
+            async with stdio_server(stdout=stdout) as streams:
+                await server.run(streams[0], streams[1], _initialization_options())
+        finally:
+            await shutdown_background_tasks()
+            close_arxiv_client()
 
 
 async def _healthz(_request):
@@ -274,11 +304,13 @@ async def _run_streamable_http() -> None:
 
 async def main():
     """Run the server async context and release process-wide resources."""
+    transport = settings.TRANSPORT.lower().replace("-", "_")
+    if transport in {"stdio", ""}:
+        # The stdio runner drains workers before restoring protocol stdout.
+        await _run_stdio()
+        return
     try:
-        transport = settings.TRANSPORT.lower().replace("-", "_")
-        if transport in {"stdio", ""}:
-            await _run_stdio()
-        elif transport in {"http", "streamable_http"}:
+        if transport in {"http", "streamable_http"}:
             await _run_streamable_http()
         else:
             raise ValueError(

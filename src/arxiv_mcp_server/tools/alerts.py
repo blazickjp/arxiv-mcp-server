@@ -189,13 +189,21 @@ def _filter_by_topic(
     return [topic for topic in topics if topic.get("topic") == topic_name]
 
 
+def _parse_utc(value: str) -> datetime:
+    """Parse a date/timestamp string and normalize naive values to UTC."""
+    dt = parser.parse(value)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def _is_new_paper(published_value: str, last_checked: Optional[str]) -> bool:
     """Check if paper is newer than the last check timestamp."""
     if not last_checked:
         return True
 
     try:
-        return parser.parse(published_value) > parser.parse(last_checked)
+        return _parse_utc(published_value) > _parse_utc(last_checked)
     except (ValueError, TypeError):
         return True
 
@@ -207,7 +215,7 @@ def _newest_published(papers: List[Dict[str, Any]]) -> Optional[str]:
     for paper in papers:
         published = paper.get("published") or ""
         try:
-            published_dt = parser.parse(published)
+            published_dt = _parse_utc(published)
         except (ValueError, TypeError):
             continue
         if newest_dt is None or published_dt > newest_dt:

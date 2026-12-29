@@ -45,12 +45,11 @@ def normalize_arxiv_id(raw: str) -> str:
     Version suffixes (e.g. ``v7``) are preserved. Invalid input is returned
     in best-effort stripped form so callers can validate separately.
     """
-    value = raw.strip()
+    # Drop query/fragment first: _URL_RE does not match a URL that carries one.
+    value = raw.strip().split("?", 1)[0].split("#", 1)[0].strip()
     url_match = _URL_RE.match(value)
     if url_match:
         value = url_match.group(1).strip()
-    # Query/fragment may remain if the caller passed a bare ID?query — drop them.
-    value = value.split("?", 1)[0].split("#", 1)[0].strip()
     value = _PREFIX_RE.sub("", value).strip()
     return _SUBJECT_CLASS_RE.sub(r"\1", value)
 

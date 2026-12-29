@@ -5,7 +5,7 @@
 [![PyPI](https://img.shields.io/pypi/v/arxiv-mcp-server.svg)](https://pypi.org/project/arxiv-mcp-server/)
 [![Downloads](https://static.pepy.tech/badge/arxiv-mcp-server)](https://pypi.org/project/arxiv-mcp-server/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed,_latest_0.8.3-5C5CFF?style=flat-square)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.blazickjp%2Farxiv-mcp-server/versions/latest)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed,_latest_0.8.4-5C5CFF?style=flat-square)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.blazickjp%2Farxiv-mcp-server/versions/latest)
 [![Tests](https://github.com/blazickjp/arxiv-mcp-server/actions/workflows/tests.yml/badge.svg)](https://github.com/blazickjp/arxiv-mcp-server/actions/workflows/tests.yml)
 [![GitHub stars](https://img.shields.io/github/stars/blazickjp/arxiv-mcp-server)](https://github.com/blazickjp/arxiv-mcp-server/stargazers)
 
@@ -42,9 +42,9 @@ Add this stdio configuration to clients that accept the `mcpServers` JSON shape,
 
 The default paper directory is `~/.arxiv-mcp-server/papers`. To choose another directory, append `"--storage-path", "/absolute/path/to/papers"` to `args`.
 
-The supported package is published on PyPI as `arxiv-mcp-server==0.8.3`. An unrelated npm package uses the same name, so do not install this server with npm, pnpm, or `npx arxiv-mcp-server`.
+The supported package is published on PyPI as `arxiv-mcp-server==0.8.4`. An unrelated npm package uses the same name, so do not install this server with npm, pnpm, or `npx arxiv-mcp-server`.
 
-Listed on the [official MCP registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.blazickjp%2Farxiv-mcp-server/versions/latest), latest 0.8.3.
+Listed on the [official MCP registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.blazickjp%2Farxiv-mcp-server/versions/latest), latest 0.8.4.
 
 ## Why this is not a search wrapper
 
@@ -116,10 +116,10 @@ The Power installs the MCP connection from `mcp.json` and adds focused arXiv res
 
 ### Claude Desktop bundle
 
-macOS users can install a bundled `.mcpb` extension from the [v0.8.3 release](https://github.com/blazickjp/arxiv-mcp-server/releases/tag/v0.8.3) or the [latest GitHub release](https://github.com/blazickjp/arxiv-mcp-server/releases/latest):
+macOS users can install a bundled `.mcpb` extension from the [v0.8.4 release](https://github.com/blazickjp/arxiv-mcp-server/releases/tag/v0.8.4) or the [latest GitHub release](https://github.com/blazickjp/arxiv-mcp-server/releases/latest):
 
-- Apple Silicon: [`arxiv-mcp-server-darwin-arm64-0.8.3.mcpb`](https://github.com/blazickjp/arxiv-mcp-server/releases/download/v0.8.3/arxiv-mcp-server-darwin-arm64-0.8.3.mcpb)
-- Intel: [`arxiv-mcp-server-darwin-x86_64-0.8.3.mcpb`](https://github.com/blazickjp/arxiv-mcp-server/releases/download/v0.8.3/arxiv-mcp-server-darwin-x86_64-0.8.3.mcpb)
+- Apple Silicon: [`arxiv-mcp-server-darwin-arm64-0.8.4.mcpb`](https://github.com/blazickjp/arxiv-mcp-server/releases/download/v0.8.4/arxiv-mcp-server-darwin-arm64-0.8.4.mcpb)
+- Intel: [`arxiv-mcp-server-darwin-x86_64-0.8.4.mcpb`](https://github.com/blazickjp/arxiv-mcp-server/releases/download/v0.8.4/arxiv-mcp-server-darwin-x86_64-0.8.4.mcpb)
 
 Double-click the bundle, drag it into Claude Desktop, or open **Settings → Extensions → Advanced settings → Install Extension…**. The bundle includes the server dependencies and requires CPython 3.11.x.
 
@@ -298,6 +298,8 @@ Call `download_paper` with:
 
 Omitting `max_chars` returns a bounded first chunk (default **12,000** paper characters). Cached papers are returned immediately. Pass `"force": true` to re-download and overwrite the local markdown and sidecar (also happens automatically when the HTML extractor version changes).
 
+After an HTML download, `download_paper` saves the paper and skips optional metadata if waiting for the next arXiv API slot would leave less than one second of `ARXIV_MAX_TOTAL_TIME`. During overlapping HTML downloads, a metadata lookup skipped before any HTTP request was sent can fill in the paper's title, authors, and publication date in the background. Backfill requires a known fetched revision (an explicitly versioned ID or a version reported by arXiv's HTML wrapper). A single worker uses the same gate and makes at most one attempt per skipped lookup. Up to eight more papers can wait. Excess work is dropped, and shutdown discards queued work while waiting for an active lookup to finish. Cache hits and `list_papers` stay local.
+
 Then page through the cached content with `read_paper`:
 
 ```json
@@ -317,6 +319,8 @@ Or continue from a prior chunk:
 ```
 
 Large-content responses include `content_length`, `returned_chars`, `next_start`, `is_truncated`, and (when truncated) `next_retrieval` with the next-call instruction. Pass `next_start` into the next call's `start` to continue reading. Pass an explicit `max_chars` to override the default chunk size, or `"return_full_text": true` to opt into the previous unbounded full-paper response.
+
+To read by section, use `get_paper_outline` and pass an ID or unique title to `read_paper_section`. In HTML-derived text, a numbered label followed by a comma on the next line stays in the body of its section.
 
 #### Migration notes (bounded content default)
 
