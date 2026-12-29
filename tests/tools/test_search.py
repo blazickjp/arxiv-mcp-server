@@ -483,6 +483,28 @@ def test_scope_user_query_keeps_field_prefixes():
     assert _scope_user_query(field_query) == f"({field_query})"
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        '"Recall: A Survey" OR MoE',
+        "Learn: A Benchmark",
+        '"one for all: a survey"',
+        r'"an \"all: fields\" example"',
+    ],
+)
+def test_literal_text_keeps_title_and_abstract_scope(query):
+    """Field names inside words or quoted phrases are ordinary text."""
+    assert build_arxiv_search_query(query) == f"(ti:({query}) OR abs:({query}))"
+
+
+@pytest.mark.parametrize(
+    "query",
+    ['all:"Recall" OR MoE', '"Recall: a survey" AND (au:Smith OR TI:"Transformer")'],
+)
+def test_explicit_fields_in_boolean_queries_keep_their_scope(query):
+    assert build_arxiv_search_query(query) == f"({query})"
+
+
 def test_raw_search_url_groups_or_phrase_with_categories_and_date():
     """Date sort must keep (phrase OR MoE) AND categories AND date.
 

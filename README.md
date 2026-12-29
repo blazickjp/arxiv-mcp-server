@@ -223,6 +223,7 @@ Tool schemas stay short on purpose. Use this section (not the always-loaded MCP 
 
 - Use quoted phrases for exact matches: `"multi-agent systems"`, `"neural networks"`
 - Combine related concepts with OR: `"AI agents" OR "software agents"`
+- Unprefixed queries search titles and abstracts. For example, the `all:` in `"Recall: A Survey"` is part of the title.
 - Field-specific searches: `ti:"exact title phrase"`, `au:"author name"`, `abs:"keyword"`, `cat:cs.LG`
 - Exclude with ANDNOT: `"machine learning" ANDNOT "survey"`
 - Prefer 2–4 core concepts over long keyword lists

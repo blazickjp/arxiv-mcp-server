@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import httpx
 import asyncio
 import xml.etree.ElementTree as ET
@@ -147,22 +148,20 @@ VALID_CATEGORIES = {
 }
 
 
-_USER_QUERY_FIELD_PREFIXES = (
-    "ti:",
-    "au:",
-    "abs:",
-    "cat:",
-    "co:",
-    "jr:",
-    "rn:",
-    "all:",
-)
+# Skip escaped characters and track quotes so literal text such as
+# "one for all: a survey" does not opt out of title/abstract scoping.
+_QUERY_TOKENS = re.compile(r'\\.|"|(\b(?:ti|au|abs|cat|co|jr|rn|all):)', re.IGNORECASE)
 
 
 def _user_query_has_field_prefix(query: str) -> bool:
     """Return True if the user already targeted an arXiv search field."""
-    lowered = query.lower()
-    return any(prefix in lowered for prefix in _USER_QUERY_FIELD_PREFIXES)
+    quoted = False
+    for token in _QUERY_TOKENS.finditer(query):
+        if token.group() == '"':
+            quoted = not quoted
+        elif not quoted and token.group(1):
+            return True
+    return False
 
 
 def _scope_user_query(query: str) -> str:
