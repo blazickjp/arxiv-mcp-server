@@ -5,7 +5,7 @@
 [![PyPI](https://img.shields.io/pypi/v/arxiv-mcp-server.svg)](https://pypi.org/project/arxiv-mcp-server/)
 [![Downloads](https://static.pepy.tech/badge/arxiv-mcp-server)](https://pypi.org/project/arxiv-mcp-server/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed,_latest_0.8.4-5C5CFF?style=flat-square)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.blazickjp%2Farxiv-mcp-server/versions/latest)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed,_latest_0.8.5-5C5CFF?style=flat-square)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.blazickjp%2Farxiv-mcp-server/versions/latest)
 [![Tests](https://github.com/blazickjp/arxiv-mcp-server/actions/workflows/tests.yml/badge.svg)](https://github.com/blazickjp/arxiv-mcp-server/actions/workflows/tests.yml)
 [![GitHub stars](https://img.shields.io/github/stars/blazickjp/arxiv-mcp-server)](https://github.com/blazickjp/arxiv-mcp-server/stargazers)
 
@@ -42,9 +42,9 @@ Add this stdio configuration to clients that accept the `mcpServers` JSON shape,
 
 The default paper directory is `~/.arxiv-mcp-server/papers`. To choose another directory, append `"--storage-path", "/absolute/path/to/papers"` to `args`.
 
-The supported package is published on PyPI as `arxiv-mcp-server==0.8.4`. An unrelated npm package uses the same name, so do not install this server with npm, pnpm, or `npx arxiv-mcp-server`.
+The supported package is published on PyPI as `arxiv-mcp-server==0.8.5`. An unrelated npm package uses the same name, so do not install this server with npm, pnpm, or `npx arxiv-mcp-server`.
 
-Listed on the [official MCP registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.blazickjp%2Farxiv-mcp-server/versions/latest), latest 0.8.4.
+Listed on the [official MCP registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.blazickjp%2Farxiv-mcp-server/versions/latest), latest 0.8.5.
 
 ## Why this is not a search wrapper
 
@@ -116,10 +116,10 @@ The Power installs the MCP connection from `mcp.json` and adds focused arXiv res
 
 ### Claude Desktop bundle
 
-macOS users can install a bundled `.mcpb` extension from the [v0.8.4 release](https://github.com/blazickjp/arxiv-mcp-server/releases/tag/v0.8.4) or the [latest GitHub release](https://github.com/blazickjp/arxiv-mcp-server/releases/latest):
+macOS users can install a bundled `.mcpb` extension from the [v0.8.5 release](https://github.com/blazickjp/arxiv-mcp-server/releases/tag/v0.8.5) or the [latest GitHub release](https://github.com/blazickjp/arxiv-mcp-server/releases/latest):
 
-- Apple Silicon: [`arxiv-mcp-server-darwin-arm64-0.8.4.mcpb`](https://github.com/blazickjp/arxiv-mcp-server/releases/download/v0.8.4/arxiv-mcp-server-darwin-arm64-0.8.4.mcpb)
-- Intel: [`arxiv-mcp-server-darwin-x86_64-0.8.4.mcpb`](https://github.com/blazickjp/arxiv-mcp-server/releases/download/v0.8.4/arxiv-mcp-server-darwin-x86_64-0.8.4.mcpb)
+- Apple Silicon: [`arxiv-mcp-server-darwin-arm64-0.8.5.mcpb`](https://github.com/blazickjp/arxiv-mcp-server/releases/download/v0.8.5/arxiv-mcp-server-darwin-arm64-0.8.5.mcpb)
+- Intel: [`arxiv-mcp-server-darwin-x86_64-0.8.5.mcpb`](https://github.com/blazickjp/arxiv-mcp-server/releases/download/v0.8.5/arxiv-mcp-server-darwin-x86_64-0.8.5.mcpb)
 
 Double-click the bundle, drag it into Claude Desktop, or open **Settings → Extensions → Advanced settings → Install Extension…**. The bundle includes the server dependencies and requires CPython 3.11.x.
 
@@ -190,7 +190,7 @@ The server currently exposes 19 tools.
 | `read_paper` | Read locally stored paper content | Bounded to 12,000 chars by default; supports `start`/`max_chars`/`return_full_text` |
 | `get_paper_outline` | Paginated markdown heading outline | Stable hierarchical section IDs |
 | `read_paper_section` | Read one bounded markdown section | By outline ID or unique title |
-| `search_paper_text` | Bounded passage search in a paper | Source offsets; no Torch required |
+| `search_paper_text` | Bounded passage search in a paper | Character offsets into the original paper text, even when case-insensitive matches span ligatures such as `ﬁ`; no Torch required |
 | `get_paper_latex` | Retrieve bounded author-submitted LaTeX | Remote arXiv source archive |
 | `list_paper_latex_sections` | Return a paginated LaTeX outline | Supports `start` and `max_sections` |
 | `get_paper_latex_section` | Read one bounded LaTeX section | Select by outline ID or exact title |
@@ -388,7 +388,7 @@ If the base tool is already installed, reinstall the selected variant:
 uv tool install --force "arxiv-mcp-server[pdf]"
 ```
 
-The `pdf` extra installs `pymupdf4llm` and `pymupdf-layout` for papers without usable arXiv HTML. The `pro` extra adds local embedding dependencies for `semantic_search` and `reindex`; semantic search only operates on papers already downloaded to the configured storage directory.
+The `pdf` extra installs `pymupdf4llm` and `pymupdf-layout` for papers without usable arXiv HTML. The `pro` extra adds local embedding dependencies for `semantic_search` and `reindex`; semantic search only operates on papers already downloaded to the configured storage directory. Search results identify the exact cached revision; bare IDs resolve to that revision. A paper whose cached revision is unknown must be downloaded again (use `force=true`) before indexing. `reindex` reports failed and retained rows, and preserves usable entries if the metadata API or embedding model fails. An undownloaded paper cannot be used as a similarity seed. Citation graph responses with `status=rate_limited` have null citation/reference counts (unknown, not zero). Search results expose ordinary arXiv URLs rather than unimplemented MCP resource URIs.
 
 For older papers that require PDF conversion, run the package with its PDF extra:
 

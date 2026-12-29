@@ -5,6 +5,17 @@ All notable changes to arxiv-mcp-server will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.5] - 2026-12-29
+
+### Fixed
+
+- Keep local semantic results tied to the downloaded revision, resolve bare and versioned similarity seeds consistently, and never index an undownloaded seed.
+- Preserve verified index rows during failed refreshes; report partial/failed reindexing and skip unverified or stale revisions.
+- Correct Unicode case-folded passage offsets (#326).
+- Resolve nested LaTeX input paths from the document root or import directory; refresh old source caches (#327).
+- Accept arXiv HTML URLs, legacy resource URI inputs, and ordinary URLs with query strings/fragments in outline and LaTeX tools.
+- Return usable arXiv URLs instead of unsupported MCP resource URIs, and represent rate-limited citation counts as unknown rather than zero.
+
 ## [0.8.4] - 2026-12-28
 
 ### Fixed

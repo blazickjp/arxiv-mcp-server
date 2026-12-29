@@ -538,7 +538,6 @@ def _parse_arxiv_atom_response(xml_text: str) -> List[Dict[str, Any]]:
                     "categories": categories,
                     "published": published,
                     "url": pdf_url,
-                    "resource_uri": f"arxiv://{short_id}",
                 }
             )
 

@@ -62,7 +62,7 @@ settings = Settings()
 
 DEFAULT_MAX_SECTIONS = 100
 MAX_RETURNED_SECTIONS = 200
-CACHE_FORMAT_VERSION = 2
+CACHE_FORMAT_VERSION = 3
 MAX_PAPER_ID_CHARS = 40
 MAX_SECTION_ID_CHARS = 200
 DEFAULT_MAX_CHARS = 12_000
@@ -243,8 +243,8 @@ def _load_source(paper_id: str) -> LatexSource:
 def _paper_id_property() -> dict[str, Any]:
     return {
         "type": "string",
-        "maxLength": 40,
-        "description": "Validated modern or legacy arXiv paper ID",
+        "maxLength": 2048,
+        "description": "Modern or legacy arXiv ID or URL",
     }
 
 

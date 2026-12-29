@@ -198,7 +198,7 @@ wheels = [
 
 [[package]]
 name = "arxiv-mcp-server"
-version = "0.8.4"
+version = "0.8.5"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
@@ -232,6 +232,7 @@ pro = [
 ]
 test = [
     { name = "aioresponses" },
+    { name = "numpy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
@@ -250,6 +251,7 @@ requires-dist = [
     { name = "lxml", specifier = ">=4.6.0" },
     { name = "mcp", specifier = ">=1.27.0,<2.0.0" },
     { name = "numpy", marker = "extra == 'pro'", specifier = ">=1.26.0" },
+    { name = "numpy", marker = "extra == 'test'", specifier = ">=1.26.0" },
     { name = "pydantic", specifier = ">=2.8.0" },
     { name = "pydantic-settings", specifier = ">=2.1.0" },
     { name = "pymupdf-layout", marker = "extra == 'pdf'", specifier = ">=1.26.6" },

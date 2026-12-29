@@ -72,7 +72,8 @@ async def test_basic_search():
         paper = content["papers"][0]
         assert paper["id"] == "2103.12345"
         assert paper["title"] == "Test Paper"
-        assert "resource_uri" in paper
+        assert "resource_uri" not in paper
+        assert paper["url"].startswith("http")
 
 
 @pytest.mark.asyncio
@@ -222,7 +223,8 @@ def test_parse_arxiv_atom_response():
     assert paper["abstract"] == "This is a test abstract."
     assert paper["authors"] == ["John Doe", "Jane Smith"]
     assert "cs.AI" in paper["categories"]
-    assert paper["resource_uri"] == "arxiv://2301.00001"
+    assert paper["url"] == "http://arxiv.org/pdf/2301.00001v1"
+    assert "resource_uri" not in paper
 
 
 @pytest.mark.parametrize("version", ["", "v1", "v12"])
@@ -236,7 +238,7 @@ def test_parse_arxiv_atom_response_keeps_v_in_archive_name(version):
 
     assert paper["id"] == "solv-int/9901001"
     assert paper["versioned_id"] == f"solv-int/9901001{version}"
-    assert paper["resource_uri"] == "arxiv://solv-int/9901001"
+    assert paper["url"] == f"http://arxiv.org/pdf/solv-int/9901001{version}"
 
 
 @pytest.mark.asyncio

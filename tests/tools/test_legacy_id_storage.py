@@ -232,8 +232,5 @@ def test_reindex_includes_legacy_ids(temp_storage_path, mocker, monkeypatch):
     result = semantic_module.rebuild_index()
 
     assert result["total_local_papers"] == 3
-    assert [call.args[0] for call in index.call_args_list] == [
-        "2401.12345",
-        "cond-mat/9901002v2",
-        "hep-th/9901001",
-    ]
+    assert [call.args[0] for call in index.call_args_list] == ["cond-mat/9901002v2"]
+    assert result["unknown_versions"] == ["2401.12345", "hep-th/9901001"]

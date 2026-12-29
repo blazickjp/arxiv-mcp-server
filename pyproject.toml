@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "arxiv-mcp-server"
-version = "0.8.4"
+version = "0.8.5"
 description = "A flexible arXiv search and analysis service with MCP protocol support"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -60,7 +60,8 @@ test = [
     "pytest-asyncio>=0.23.5",
     "pytest-cov>=4.1.0",
     "pytest-mock>=3.10.0",
-    "aioresponses>=0.7.6"
+    "aioresponses>=0.7.6",
+    "numpy>=1.26.0"
 ]
 dev = [
     "black>=23.3.0"

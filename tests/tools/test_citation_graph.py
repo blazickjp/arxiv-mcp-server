@@ -215,8 +215,8 @@ async def test_citation_graph_429_exhausted_returns_soft_rate_limited():
     assert payload["max_citations"] == 10
     assert payload["citations"] == []
     assert payload["references"] == []
-    assert payload["citation_count"] == 0
-    assert payload["reference_count"] == 0
+    assert payload["citation_count"] is None
+    assert payload["reference_count"] is None
     assert "SEMANTIC_SCHOLAR_API_KEY" in payload["message"]
     assert "NOT an empty" in payload["warning"]
     assert "free API key" in payload["hint"]
@@ -649,6 +649,11 @@ async def test_citation_graph_rate_limited_cached_not_as_empty_success():
         assert "free API key" in payload1["hint"]
         assert mock_client.get.call_count == attempts
 
+        # Simulate a v0.8.4 cached soft failure with misleading counts.
+        cache_file = next(cache_dir.glob("*.json"))
+        old = json.loads(cache_file.read_text(encoding="utf-8"))
+        old.update(citation_count=0, reference_count=0)
+        cache_file.write_text(json.dumps(old), encoding="utf-8")
         # Second call immediately: should return CACHED rate-limited result WITHOUT new API calls
         # This prevents API hammering while still making rate-limit unmistakable
         response2 = await handle_citation_graph({"paper_id": "2401.12345"})
@@ -663,6 +668,8 @@ async def test_citation_graph_rate_limited_cached_not_as_empty_success():
         )
         assert payload2["citations"] == []
         assert payload2["references"] == []
+        assert payload2["citation_count"] is None
+        assert payload2["reference_count"] is None
 
         # Most important: NO new API calls were made (cached result served)
         assert mock_client.get.call_count == attempts  # Still same count, no new calls
@@ -711,8 +718,8 @@ async def test_citation_graph_cache_can_serve_smaller_limit():
 
 
 @pytest.mark.asyncio
-async def test_s2_503_response_excludes_warning_and_hint():
-    """S2 503 (service unavailable) should not show generic rate-limit warning or API key hint."""
+async def test_s2_503_response_explains_unknown_counts_without_api_key_hint():
+    """S2 503 must distinguish unavailability from a genuinely empty citation graph."""
     from arxiv_mcp_server.tools import citation_graph as cg_module
     from arxiv_mcp_server.tools.citation_graph import (
         handle_citation_graph,
@@ -744,8 +751,10 @@ async def test_s2_503_response_excludes_warning_and_hint():
 
         assert payload["status"] == "rate_limited"
         assert "503" in payload["message"]
-        # 503 should NOT have the warning or hint
-        assert "warning" not in payload
+        # 503 should warn that counts are unknown, but not suggest an API key.
+        assert "NOT an empty" in payload["warning"]
+        assert payload["citation_count"] is None
+        assert payload["reference_count"] is None
         assert "hint" not in payload
 
         # Clean up
