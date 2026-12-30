@@ -226,6 +226,26 @@ def _overlap_ratio(a: dict, b: dict) -> float:
     return overlap / shorter if shorter else 0.0
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"), [("NEEDLE", "needle"), ("STRASSE", "Straße"), ("FI", "ﬁ")]
+)
+def test_search_passages_uses_original_unicode_offsets(query, expected):
+    # PDF text can contain single-character ligatures that fold to two letters.
+    md = "# Body\n" + "ﬂ " * 80 + "Straße ﬁ needle\n# Next\n" + "x" * 150
+    passages = search_passages(
+        md, parse_markdown_sections(md), query, max_passages=1, passage_chars=64
+    )
+    (passage,) = passages
+    start = md.index(expected)
+    assert (passage["match_start"], passage["match_end"]) == (
+        start,
+        start + len(expected),
+    )
+    assert passage["section_title"] == "Body"
+    assert passage["excerpt"] == md[passage["start"] : passage["end"]]
+    assert expected in passage["excerpt"]
+
+
 def test_search_passages_dedupes_overlapping_windows():
     """Nearby repeats of the same term must not flood max_passages."""
     # Cluster "routing" hits ~100 chars apart in one section (repro pattern).

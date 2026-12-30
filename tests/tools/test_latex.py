@@ -201,6 +201,53 @@ def test_flatten_source_does_not_follow_unsafe_or_cyclic_inputs():
     assert len(flattened) < 1000
 
 
+@pytest.mark.parametrize("root", ["", "paper/"])
+def test_flatten_source_resolves_nested_inputs_from_main_file_directory(root):
+    files = {
+        f"{root}main.tex": (
+            "\\documentclass{article}\n\\begin{document}\n"
+            "\\include{sections/results}\n\\end{document}\n"
+        ),
+        f"{root}sections/results.tex": (
+            "\\section{Results}\n\\input{tables/scores}\n\\input{notes}\n"
+            "\\input{sibling}\n"
+        ),
+        f"{root}tables/scores.tex": "Scores table.\n",
+        f"{root}notes.tex": "Main notes.\n",
+        f"{root}sections/notes.tex": "Unused notes.\n",
+        f"{root}sections/sibling.tex": "Sibling text.\n",
+    }
+
+    flattened, _main, unmatched = latex._flatten_source_with_unmatched(files)
+
+    assert "Scores table." in flattened
+    assert "Main notes." in flattened
+    assert "Unused notes." not in flattened
+    assert "Sibling text." in flattened
+    assert unmatched == ()
+
+
+def test_flatten_source_resolves_inputs_of_imported_file_from_import_path():
+    files = {
+        "main.tex": (
+            "\\documentclass{article}\n\\begin{document}\n"
+            "\\import{appendix/}{index}\n\\end{document}\n"
+        ),
+        "appendix/index.tex": "\\input{parts/proofs}\n\\input{shared}\n",
+        "appendix/parts/proofs.tex": "\\input{lemmas}\n",
+        "appendix/lemmas.tex": "Appendix lemmas.\n",
+        "lemmas.tex": "Main lemmas.\n",
+        "shared.tex": "Shared text.\n",
+    }
+
+    flattened, _main, unmatched = latex._flatten_source_with_unmatched(files)
+
+    assert "Appendix lemmas." in flattened
+    assert "Main lemmas." not in flattened
+    assert "Shared text." in flattened
+    assert unmatched == ()
+
+
 def test_flatten_source_resolves_two_arg_import_and_subimport():
     files = {
         "main.tex": (

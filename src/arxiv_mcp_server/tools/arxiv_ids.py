@@ -1,7 +1,7 @@
 """Shared arXiv identifier normalization and validation.
 
 Used by tools that accept a paper_id so ``arxiv:`` prefixes and common
-abs/pdf URL wrappers are stripped before lookup, and invalid IDs never
+abs/pdf/html URL wrappers are stripped before lookup, and invalid IDs never
 reach the arXiv API.
 """
 
@@ -18,15 +18,15 @@ _ARXIV_ID_RE = re.compile(
     re.IGNORECASE,
 )
 
-_PREFIX_RE = re.compile(r"^arxiv:", re.IGNORECASE)
+_PREFIX_RE = re.compile(r"^arxiv:(?://)?", re.IGNORECASE)
 
 # Old-style citations may carry a subject class (math.GT/0309136). It is not
 # part of the identifier and the API finds nothing when it is sent.
 _SUBJECT_CLASS_RE = re.compile(r"^([a-z\-]+)\.[a-z\-]+(?=/\d{7})", re.IGNORECASE)
 
-# Cheap wrappers: optional scheme, optional www, arxiv.org/(abs|pdf)/ID[.pdf]
+# Cheap wrappers: optional scheme, optional www, arxiv.org/(abs|pdf|html)/ID[.pdf]
 _URL_RE = re.compile(
-    r"^(?:https?://)?(?:www\.)?arxiv\.org/(?:abs|pdf)/([^?#]+?)(?:\.pdf)?/?$",
+    r"^(?:https?://)?(?:www\.)?arxiv\.org/(?:abs|pdf|html)/([^?#]+?)(?:\.pdf)?/?$",
     re.IGNORECASE,
 )
 
@@ -36,11 +36,11 @@ _VERSION_SUFFIX_RE = re.compile(r"(v\d+)$", re.IGNORECASE)
 
 def is_valid_arxiv_id(stem: str) -> bool:
     """Return True if *stem* looks like a valid arXiv paper ID."""
-    return bool(_ARXIV_ID_RE.match(stem))
+    return bool(_ARXIV_ID_RE.fullmatch(stem))
 
 
 def normalize_arxiv_id(raw: str) -> str:
-    """Strip whitespace, ``arxiv:`` prefixes, abs/pdf URL wrappers and subject classes.
+    """Strip whitespace, ``arxiv:`` prefixes, abs/pdf/html URL wrappers and subject classes.
 
     Version suffixes (e.g. ``v7``) are preserved. Invalid input is returned
     in best-effort stripped form so callers can validate separately.

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -18,7 +20,9 @@ from mcp.types import ToolAnnotations
 
 from ..config import Settings, get_arxiv_client
 from ..arxiv_api import ARXIV_RATE_LIMITER
-from .list_papers import _raw_stored_stems
+from .arxiv_ids import arxiv_version_suffix, bare_arxiv_id, parse_arxiv_id
+from .cache_lock import CACHE_LOCK
+from .list_papers import _raw_stored_stems, _sidecar_arxiv_version, resolve_stored_stem
 
 np: Any = None
 SentenceTransformer: Any = None
@@ -30,6 +34,7 @@ EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 INDEX_DB_NAME = "semantic_index.db"
 
 _model: Optional[Any] = None
+_model_lock = threading.Lock()
 
 
 @dataclass
@@ -67,7 +72,7 @@ semantic_search_tool = types.Tool(
             },
             "paper_id": {
                 "type": "string",
-                "description": "Find papers semantically similar to this arXiv paper ID.",
+                "description": "Find papers similar to a downloaded paper (bare ID, exact revision, or arXiv URL).",
             },
             "max_results": {
                 "type": "integer",
@@ -91,7 +96,7 @@ reindex_tool = types.Tool(
         "properties": {
             "clear_existing": {
                 "type": "boolean",
-                "description": "If true, clear the existing index before rebuilding.",
+                "description": "If true, remove obsolete rows after refreshing; valid rows survive failed refreshes.",
                 "default": True,
             }
         },
@@ -169,8 +174,49 @@ def _get_model() -> Any:
 
 def _embed_text(text: str) -> Any:
     """Create embedding vector for a text payload."""
-    model = _get_model()
-    return model.encode(text or "", convert_to_numpy=True, normalize_embeddings=True)
+    with _model_lock:
+        model = _get_model()
+        return model.encode(
+            text or "", convert_to_numpy=True, normalize_embeddings=True
+        )
+
+
+def _known_versioned_id(stem: str, storage: Path) -> str | None:
+    """Use only a revision established by cached content, never upstream latest."""
+    filename_version = arxiv_version_suffix(stem)
+    sidecar_version = _sidecar_arxiv_version(stem, storage)
+    if filename_version and sidecar_version and filename_version != sidecar_version:
+        return None
+    version = filename_version or sidecar_version
+    return f"{bare_arxiv_id(stem)}{version}" if version else None
+
+
+def _local_snapshot() -> tuple[set[str], list[str]]:
+    """Return proven cached revision IDs and stems whose version is unknown."""
+    storage = Path(settings.STORAGE_PATH)
+    with CACHE_LOCK:
+        known, unknown = set(), []
+        for stem in _raw_stored_stems(storage):
+            exact = _known_versioned_id(stem, storage)
+            if exact:
+                known.add(exact)
+            else:
+                unknown.append(stem)
+        return known, sorted(unknown)
+
+
+def _resolve_local_id(raw_id: str) -> str | None:
+    """Resolve a bare ID to its preferred cached revision; reject unknown versions."""
+    requested = parse_arxiv_id(raw_id)
+    if requested is None:
+        return None
+    storage = Path(settings.STORAGE_PATH)
+    with CACHE_LOCK:
+        stem = resolve_stored_stem(requested, storage)
+        exact = _known_versioned_id(stem, storage) if stem else None
+        if arxiv_version_suffix(requested) and exact != requested:
+            return None
+        return exact
 
 
 def _upsert_index_record(
@@ -190,7 +236,19 @@ def _upsert_index_record(
     embedding = _embed_text(abstract)
     embedding_array = np.asarray(embedding, dtype=np.float32)
 
-    with _connect() as conn:
+    if (
+        embedding_array.ndim != 1
+        or not embedding_array.size
+        or not np.isfinite(embedding_array).all()
+    ):
+        logger.warning("Invalid semantic embedding for %s", paper_id)
+        return False
+
+    # Download/refresh can replace the local revision while metadata or model
+    # work is running. Never attach the result to a different generation.
+    with CACHE_LOCK, _connect() as conn:
+        if _resolve_local_id(paper_id) != paper_id:
+            return False
         conn.execute(
             """
             INSERT INTO semantic_index (
@@ -226,10 +284,14 @@ def _upsert_index_record(
 
 def index_paper_by_id(paper_id: str) -> bool:
     """Fetch arXiv metadata by ID and add/update it in the semantic index."""
+    exact_id = _resolve_local_id(paper_id)
+    if exact_id is None:
+        logger.warning("Cannot index %s: no verified local revision", paper_id)
+        return False
     try:
         client = get_arxiv_client()
         paper = ARXIV_RATE_LIMITER.run_sync(
-            lambda: next(client.results(arxiv.Search(id_list=[paper_id])))
+            lambda: next(client.results(arxiv.Search(id_list=[exact_id])))
         )
     except StopIteration:
         logger.warning("Could not index paper %s: not found on arXiv", paper_id)
@@ -238,13 +300,23 @@ def index_paper_by_id(paper_id: str) -> bool:
         logger.error("Could not fetch metadata for %s: %s", paper_id, exc)
         return False
 
-    return index_paper_from_result(paper)
+    return index_paper_from_result(paper, expected_id=exact_id)
 
 
-def index_paper_from_result(paper: Any) -> bool:
+def index_paper_from_result(paper: Any, expected_id: str | None = None) -> bool:
     """Index a paper from an arxiv.Result-like object."""
     try:
-        paper_id = paper.get_short_id()
+        paper_id = parse_arxiv_id(paper.get_short_id())
+        if (
+            paper_id is None
+            or not arxiv_version_suffix(paper_id)
+            or (expected_id is not None and paper_id != expected_id)
+            or _resolve_local_id(paper_id) != paper_id
+        ):
+            logger.warning(
+                "Skipping semantic metadata: no matching exact cached revision"
+            )
+            return False
         title = paper.title or ""
         abstract = paper.summary or ""
         authors = [author.name for author in getattr(paper, "authors", [])]
@@ -274,7 +346,8 @@ def index_paper_from_result(paper: Any) -> bool:
 
 def _load_vectors(exclude_paper_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Load all vectors (optionally excluding one paper)."""
-    with _connect() as conn:
+    with CACHE_LOCK, _connect() as conn:
+        local_ids, _ = _local_snapshot()
         if exclude_paper_id:
             rows = conn.execute(
                 "SELECT * FROM semantic_index WHERE paper_id != ?", (exclude_paper_id,)
@@ -284,9 +357,17 @@ def _load_vectors(exclude_paper_id: Optional[str] = None) -> List[Dict[str, Any]
 
     vectors: List[Dict[str, Any]] = []
     for row in rows:
-        vector = np.frombuffer(
-            row["embedding"], dtype=np.float32, count=row["embedding_dim"]
-        )
+        if row["paper_id"] not in local_ids:
+            continue
+        try:
+            vector = np.frombuffer(
+                row["embedding"], dtype=np.float32, count=row["embedding_dim"]
+            )
+        except (ValueError, TypeError):
+            logger.warning("Skipping invalid index vector for %s", row["paper_id"])
+            continue
+        if not vector.size or not np.isfinite(vector).all():
+            continue
         vectors.append(
             {
                 "paper_id": row["paper_id"],
@@ -305,11 +386,27 @@ def _rank_by_similarity(
     query_vector: Any, candidates: List[Dict[str, Any]], max_results: int
 ) -> List[IndexedPaper]:
     """Compute cosine similarity (normalized vectors) and rank results."""
+    query_array = np.asarray(query_vector, dtype=np.float32)
+    if (
+        query_vector is None
+        or query_array.ndim != 1
+        or not query_array.size
+        or not np.isfinite(query_array).all()
+    ):
+        raise ValueError("Source embedding is unavailable. Run reindex and retry.")
+    compatible = [
+        candidate
+        for candidate in candidates
+        if candidate["vector"].shape == query_array.shape
+    ]
+    if len(compatible) != len(candidates):
+        logger.warning("Skipping incompatible index vectors; run reindex")
+    candidates = compatible
     if not candidates:
         return []
 
     matrix = np.vstack([candidate["vector"] for candidate in candidates])
-    similarities = matrix @ np.asarray(query_vector, dtype=np.float32)
+    similarities = matrix @ query_array
 
     ranked_indices = np.argsort(similarities)[::-1][:max_results]
     ranked_results: List[IndexedPaper] = []
@@ -332,55 +429,69 @@ def _rank_by_similarity(
 
 
 def _get_indexed_paper_vector(paper_id: str) -> Optional[Any]:
-    """Fetch an indexed vector for a specific paper."""
-    with _connect() as conn:
-        row = conn.execute(
-            "SELECT embedding, embedding_dim FROM semantic_index WHERE paper_id = ?",
-            (paper_id,),
-        ).fetchone()
-
-    if row is None:
-        return None
-
-    return np.frombuffer(row["embedding"], dtype=np.float32, count=row["embedding_dim"])
+    """Fetch a vector only if the exact paper is still cached."""
+    for row in _load_vectors():
+        if row["paper_id"] == paper_id:
+            return row["vector"]
+    return None
 
 
 def rebuild_index(clear_existing: bool = True) -> Dict[str, Any]:
-    """Rebuild semantic index from downloaded markdown papers."""
+    """Refresh verified local revisions without destroying usable rows on failure."""
     dependency_error = _dependency_error()
     if dependency_error:
         return {"status": "error", "message": dependency_error}
 
-    paper_ids = sorted(_raw_stored_stems(Path(settings.STORAGE_PATH)))
+    paper_ids, unknown = _local_snapshot()
+    successful = set()
+    failed = list(unknown)
 
-    if clear_existing:
-        with _connect() as conn:
-            conn.execute("DELETE FROM semantic_index")
-            conn.commit()
-
-    indexed = 0
-    failed: List[str] = []
-
-    for paper_id in paper_ids:
-        success = index_paper_by_id(paper_id)
-        if success:
-            indexed += 1
+    for paper_id in sorted(paper_ids):
+        if index_paper_by_id(paper_id):
+            successful.add(paper_id)
         else:
             failed.append(paper_id)
 
-    return {
-        "status": "success",
-        "indexed": indexed,
-        "failed": failed,
-        "total_local_papers": len(paper_ids),
+    # Never clear first. Each successfully embedded revision is upserted
+    # transactionally and failed refreshes keep prior valid rows. An older
+    # index may contain remote seeds, bare IDs or uncached revisions.
+    with CACHE_LOCK, _connect() as conn:
+        current_ids, _ = _local_snapshot()
+        indexed_ids = {
+            row[0] for row in conn.execute("SELECT paper_id FROM semantic_index")
+        }
+        if clear_existing:
+            conn.executemany(
+                "DELETE FROM semantic_index WHERE paper_id = ?",
+                [(paper_id,) for paper_id in indexed_ids - current_ids],
+            )
+        available = indexed_ids & current_ids
+        successful &= available
+
+    failed.extend(sorted(paper_ids - current_ids - set(failed)))
+    failed.extend(sorted(paper_ids - successful - available - set(failed)))
+    result = {
+        "status": ("partial" if available else "error") if failed else "success",
+        "indexed": len(successful),
+        "retained": len(available - successful),
+        "available": len(available),
+        "failed": sorted(set(failed)),
+        "unknown_versions": unknown,
+        "total_local_papers": len(paper_ids) + len(unknown),
     }
+    if failed:
+        result["message"] = (
+            "Some local papers could not be refreshed; existing verified rows are retained. "
+            "Download papers with unknown revisions again, then retry reindex."
+        )
+    return result
 
 
 async def handle_reindex(arguments: Dict[str, Any]) -> List[types.TextContent]:
     """Handle reindex tool calls."""
     try:
         clear_existing = bool(arguments.get("clear_existing", True))
-        result = rebuild_index(clear_existing=clear_existing)
+        result = await asyncio.to_thread(rebuild_index, clear_existing=clear_existing)
         return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
     except Exception as exc:
         logger.error("Reindex failed: %s", exc)
@@ -396,7 +507,9 @@ async def handle_semantic_search(arguments: Dict[str, Any]) -> List[types.TextCo
 
         query = (arguments.get("query") or "").strip()
         paper_id = (arguments.get("paper_id") or "").strip()
-        max_results = min(int(arguments.get("max_results", 10)), settings.MAX_RESULTS)
+        max_results = max(
+            1, min(int(arguments.get("max_results", 10)), settings.MAX_RESULTS)
+        )
 
         if not query and not paper_id:
             return [
@@ -407,25 +520,38 @@ async def handle_semantic_search(arguments: Dict[str, Any]) -> List[types.TextCo
             ]
 
         if paper_id:
-            query_vector = _get_indexed_paper_vector(paper_id)
+            exact_id = _resolve_local_id(paper_id)
+            if exact_id is None:
+                return [
+                    types.TextContent(
+                        type="text",
+                        text="Error: Source paper is not downloaded at a verified revision. "
+                        "Use download_paper (force=true if the cached revision is unknown) first.",
+                    )
+                ]
+            query_vector = _get_indexed_paper_vector(exact_id)
             if query_vector is None:
-                logger.info(
-                    "Paper %s not indexed yet, attempting to fetch and index", paper_id
-                )
-                if not index_paper_by_id(paper_id):
+                if not await asyncio.to_thread(index_paper_by_id, exact_id):
                     return [
                         types.TextContent(
                             type="text",
-                            text=f"Error: Could not index source paper {paper_id}.",
+                            text=f"Error: Could not index source paper {exact_id}.",
                         )
                     ]
-                query_vector = _get_indexed_paper_vector(paper_id)
+                query_vector = _get_indexed_paper_vector(exact_id)
 
-            candidates = _load_vectors(exclude_paper_id=paper_id)
+            if _resolve_local_id(exact_id) != exact_id:
+                return [
+                    types.TextContent(
+                        type="text",
+                        text="Error: Source revision changed during indexing; retry.",
+                    )
+                ]
+            candidates = _load_vectors(exclude_paper_id=exact_id)
             mode = "similar_to_paper"
-            query_payload = paper_id
+            query_payload = exact_id
         else:
-            query_vector = _embed_text(query)
+            query_vector = await asyncio.to_thread(_embed_text, query)
             candidates = _load_vectors()
             mode = "semantic_query"
             query_payload = query
@@ -444,7 +570,7 @@ async def handle_semantic_search(arguments: Dict[str, Any]) -> List[types.TextCo
                     "categories": paper.categories,
                     "published": paper.published,
                     "score": round(paper.score, 6),
-                    "resource_uri": f"arxiv://{paper.paper_id}",
+                    "url": f"https://arxiv.org/abs/{paper.paper_id}",
                 }
                 for paper in ranked
             ],

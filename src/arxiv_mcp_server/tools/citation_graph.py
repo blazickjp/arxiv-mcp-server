@@ -155,12 +155,16 @@ def _rate_limited_payload(
         "status": "rate_limited",
         "error": "RATE_LIMITED",
         "message": message if message is not None else _rate_limit_message(),
-        "citation_count": 0,
-        "reference_count": 0,
+        "citation_count": None,
+        "reference_count": None,
         "citations": [],
         "references": [],
     }
-    # Only include warning and hint for non-503 errors (quota/throttling, not service unavailable)
+    # Counts are unknown even for a service outage.
+    payload["warning"] = (
+        "This is NOT an empty citation graph. The provider request did not complete."
+    )
+    # Only include the API-key hint for throttling, not service unavailable.
     if status_code != 503:
         payload["warning"] = (
             "This is NOT an empty citation graph. The API request was blocked by rate limiting."
@@ -243,6 +247,12 @@ def _load_cached_graph(arxiv_id: str, max_citations: int) -> Dict[str, Any] | No
 
         # Rate-limited results expire quickly; successful graphs persist longer
         if status == "rate_limited":
+            cached["citation_count"] = None
+            cached["reference_count"] = None
+            cached.setdefault(
+                "warning",
+                "This is NOT an empty citation graph. The provider request did not complete.",
+            )
             ttl = CACHE_TTL_RATE_LIMITED_SECONDS
         else:
             ttl = CACHE_TTL_SUCCESS_SECONDS
