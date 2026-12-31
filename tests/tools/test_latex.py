@@ -648,6 +648,45 @@ Method text.
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"\input{01.intro}",
+        r"\include{01.intro}",
+        r"\import{chapters/}{01.intro}",
+        r"\subimport{chapters/}{01.intro}",
+        r"\input{chapters/01.intro.tex}",
+    ],
+)
+async def test_latex_resolves_includes_with_dots_in_file_name(
+    monkeypatch, tmp_path, command
+):
+    location = (
+        "01.intro.tex"
+        if command in (r"\input{01.intro}", r"\include{01.intro}")
+        else "chapters/01.intro.tex"
+    )
+    archive = _tar_bytes(
+        {
+            "main.tex": f"\\documentclass{{article}}\n{command}\n".encode(),
+            location: b"\\section{Introduction}\nIntro text.",
+        }
+    )
+    monkeypatch.setattr(latex, "_cache_path", lambda paper_id: tmp_path / paper_id)
+    monkeypatch.setattr(latex, "_download_source_archive", lambda _paper_id: archive)
+
+    arguments = {"paper_id": "2401.00001"}
+    payload = _payload(await latex.handle_get_paper_latex(arguments))
+    listed = _payload(await latex.handle_list_paper_latex_sections(arguments))
+
+    assert (
+        payload["content"]
+        == "\\documentclass{article}\n\\section{Introduction}\nIntro text.\n"
+    )
+    assert listed["sections"] == [{"id": "1", "level": 1, "title": "Introduction"}]
+
+
+@pytest.mark.asyncio
 async def test_list_latex_sections_is_paginated_and_bounded(monkeypatch):
     source = "\n".join(f"\\section{{Section {index}}}\nText" for index in range(6))
     monkeypatch.setattr(
