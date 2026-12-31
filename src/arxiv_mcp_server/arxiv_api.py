@@ -210,6 +210,13 @@ def _compute_backoff_seconds(
     return min(jittered, max_backoff)
 
 
+def _budgeted_retry_wait(
+    wait: float, remaining: float, retry_after: float | None
+) -> float:
+    """Reserve 10% for the next attempt without shortening Retry-After."""
+    return min(wait, max(remaining * 0.9, retry_after or 0.0))
+
+
 async def retry_with_backoff(
     operation: Callable[[], Awaitable[T]],
     *,
@@ -460,7 +467,7 @@ async def retry_with_backoff(
                                 status_code=e.response.status_code,
                                 retry_after_seconds=parsed_retry_after,
                             ) from e
-                        wait = min(wait, remaining * 0.9)  # Leave 10% buffer
+                        wait = _budgeted_retry_wait(wait, remaining, parsed_retry_after)
                     logger.warning(
                         "%s HTTP %d; retrying in %.1fs (attempt %d/%d)",
                         operation_name,
@@ -730,7 +737,7 @@ def stream_pdf_to_path(
                                 status_code=e.response.status_code,
                                 retry_after_seconds=retry_after_seconds,
                             ) from e
-                        wait = min(wait, remaining * 0.9)
+                        wait = _budgeted_retry_wait(wait, remaining, parsed_retry_after)
 
                         logger.warning(
                             "PDF download HTTP %d; retrying in %.1fs (attempt %d/%d)",
