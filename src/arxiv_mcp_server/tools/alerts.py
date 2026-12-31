@@ -332,9 +332,7 @@ async def handle_check_alerts(arguments: Dict[str, Any]) -> List[types.TextConte
     """Check all watched topics (or one topic) for newly published papers."""
     try:
         selected_topic = (arguments.get("topic") or "").strip() or None
-        payload = _load_watches()
-        all_topics = payload.get("topics", [])
-        topics = _filter_by_topic(all_topics, selected_topic)
+        topics = _filter_by_topic(_load_watches().get("topics", []), selected_topic)
 
         # A specific topic that matches nothing must not look like "no new papers".
         if selected_topic is not None and not topics:
@@ -353,7 +351,9 @@ async def handle_check_alerts(arguments: Dict[str, Any]) -> List[types.TextConte
         now_iso = _now_iso()
         alerts: List[Dict[str, Any]] = []
 
-        for topic in topics:
+        updates = {}
+        for original in topics:
+            topic = original.copy()
             topic_query = topic.get("topic", "")
             if not topic_query:
                 continue
@@ -413,6 +413,7 @@ async def handle_check_alerts(arguments: Dict[str, Any]) -> List[types.TextConte
                 _clear_drain_cursor(topic)
 
             topic["updated_at"] = now_iso
+            updates[topic_query] = (original, topic)
 
             alerts.append(
                 {
@@ -424,8 +425,19 @@ async def handle_check_alerts(arguments: Dict[str, Any]) -> List[types.TextConte
                 }
             )
 
-        payload["topics"] = all_topics
-        _save_watches(payload)
+        # Other tool calls can edit watches or advance a cursor while search awaits.
+        latest = _load_watches()
+        changed = False
+        for index, watch in enumerate(latest.get("topics", [])):
+            name = watch.get("topic")
+            if name not in updates:
+                continue
+            before, after = updates[name]
+            if watch == before:
+                latest["topics"][index] = after
+                changed = True
+        if changed:
+            _save_watches(latest)
 
         result = {
             "status": "success",

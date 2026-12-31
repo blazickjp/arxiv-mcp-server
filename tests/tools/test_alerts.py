@@ -400,6 +400,51 @@ async def test_check_alerts_known_topic_still_succeeds(monkeypatch, alerts_test_
     assert result["alerts"][0]["new_paper_count"] == 0
 
 
+@pytest.mark.asyncio
+async def test_check_alerts_preserves_watch_edits_during_search(
+    monkeypatch, alerts_test_env
+):
+    for name in ("agents", "old", "keep"):
+        await alerts_module.handle_watch_topic({"topic": name, "max_results": 1})
+
+    async def search(**kwargs):
+        if kwargs["query"] == "agents":
+            await alerts_module.handle_unwatch_topic({"topic": "old"})
+            await alerts_module.handle_watch_topic({"topic": "new"})
+            await alerts_module.handle_watch_topic(
+                {"topic": "agents", "categories": ["cs.AI"]}
+            )
+        return [{"published": "2026-01-02T00:00:00Z"}], 2
+
+    monkeypatch.setattr(alerts_module, "_raw_arxiv_search", search)
+    result = await alerts_module.handle_check_alerts({})
+    assert json.loads(result[0].text)["status"] == "success"
+    watches = {w["topic"]: w for w in alerts_module._load_watches()["topics"]}
+    assert set(watches) == {"agents", "new", "keep"}
+    assert watches["agents"]["categories"] == ["cs.AI"]
+    assert "check_start" not in watches["agents"]
+    assert watches["keep"]["check_start"] == 1
+
+
+@pytest.mark.asyncio
+async def test_check_alerts_preserves_other_topic_progress(
+    monkeypatch, alerts_test_env
+):
+    for name in ("a", "b"):
+        await alerts_module.handle_watch_topic({"topic": name, "max_results": 1})
+
+    async def search(**kwargs):
+        if kwargs["query"] == "a":
+            await alerts_module.handle_check_alerts({"topic": "b"})
+        return [{"published": "2026-01-02T00:00:00Z"}], 2
+
+    monkeypatch.setattr(alerts_module, "_raw_arxiv_search", search)
+    result = await alerts_module.handle_check_alerts({"topic": "a"})
+    assert json.loads(result[0].text)["status"] == "success"
+    watches = alerts_module._load_watches()["topics"]
+    assert [w.get("check_start") for w in watches] == [1, 1]
+
+
 def test_list_and_unwatch_tool_annotations():
     """list_watches is read-only; unwatch_topic is a write."""
     assert alerts_module.list_watches_tool.annotations.readOnlyHint is True

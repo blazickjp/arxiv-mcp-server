@@ -215,6 +215,10 @@ When updating an existing watch (same `topic` string):
 
 Create path: omitting `categories` stores an empty list (no category filter).
 
+`check_alerts` reports results for the watches it started with. If another call
+on the same server edits, removes, or advances a watch during the search, the
+pending check leaves that change intact.
+
 ### search_papers query guide
 
 Tool schemas stay short on purpose. Use this section (not the always-loaded MCP description) for query tutorials, category catalogs, and workflow examples.
