@@ -56,10 +56,28 @@ _BIBTEX_REPLACEMENTS = [
 ]
 
 
+# arXiv titles carry LaTeX math as "$...$". A closing "$" right before a digit is
+# not math but the next amount in text such as "$5 to $10".
+_INLINE_MATH = re.compile(r"((?<!\\)\$(?:\\.|[^$\\])+\$(?!\d))")
+
+
 def _bibtex_escape(text: str) -> str:
-    """Escape characters that are special in BibTeX field values."""
+    """Escape characters that are special in BibTeX field values.
+
+    Inline math is kept as it is, like in arXiv's own BibTeX export, so that LaTeX
+    typesets it.
+    """
     if not text:
         return ""
+    # re.split() puts the captured math at the odd positions.
+    return "".join(
+        part if index % 2 else _bibtex_escape_plain(part)
+        for index, part in enumerate(_INLINE_MATH.split(text))
+    )
+
+
+def _bibtex_escape_plain(text: str) -> str:
+    """Escape BibTeX special characters in text without math."""
     out = text.replace("\\", "\x00")
     for char, repl in _BIBTEX_REPLACEMENTS:
         out = out.replace(char, repl)

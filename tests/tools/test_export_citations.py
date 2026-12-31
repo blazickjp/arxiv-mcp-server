@@ -88,6 +88,39 @@ def test_bibtex_escape_special_characters():
     )
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Title of arXiv:1406.6482, as in arXiv's own BibTeX export.
+        (
+            r"using $B^{+}\rightarrow K^{+}\ell^{+}\ell^{-}$ decays",
+            r"using $B^{+}\rightarrow K^{+}\ell^{+}\ell^{-}$ decays",
+        ),
+        (
+            r"R&D at $\sqrt{s}=13$ TeV with 5% of a_b",
+            r"R\&D at $\sqrt{s}=13$ TeV with 5\% of a\_b",
+        ),
+        (r"$K_S^0$ and $\Lambda$", r"$K_S^0$ and $\Lambda$"),
+        (r"Sets $\{0,1\}^n$", r"Sets $\{0,1\}^n$"),
+    ],
+)
+def test_bibtex_escape_keeps_inline_math(text, expected):
+    assert ec._bibtex_escape(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("From $5 to $10", r"From \$5 to \$10"),
+        ("Under $100", r"Under \$100"),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_bibtex_escape_escapes_dollars_that_are_not_math(text, expected):
+    assert ec._bibtex_escape(text) == expected
+
+
 def test_citation_key_is_deterministic():
     authors = ["Ada Lovelace", "Alan Turing"]
     k1 = ec._citation_key(authors, "1936", "On Computable Numbers")
@@ -161,6 +194,14 @@ async def test_escaped_bibtex_characters(monkeypatch):
     payload = await _run({"paper_ids": ["2401.00002"]})
     entry = payload["results"][0]["bibtex"]
     assert r"title = {Cost \& Effect: 50\% of \#1 in a\_b}" in entry
+
+
+@pytest.mark.asyncio
+async def test_math_in_title_is_exported_unescaped(monkeypatch):
+    title = r"Test of lepton universality using $B^{+}\rightarrow K^{+}\ell^{+}\ell^{-}$ decays"
+    _stub_metadata(monkeypatch, [_paper("1406.6482", title, ["LHCb collaboration"])])
+    payload = await _run({"paper_ids": ["1406.6482"]})
+    assert f"title = {{{title}}}" in payload["results"][0]["bibtex"]
 
 
 @pytest.mark.asyncio
