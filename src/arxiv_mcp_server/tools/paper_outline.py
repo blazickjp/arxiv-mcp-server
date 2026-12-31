@@ -1176,7 +1176,6 @@ def search_passages(
     # Most papers need no coordinate conversion; only index inserted characters.
     extras = _casefold_extra_positions(content) if len(haystack) != len(content) else []
     search_from = 0
-    half = max(32, passage_chars // 2)
 
     while len(candidates) < MAX_PASSAGE_CANDIDATES:
         idx = haystack.find(needle, search_from)
@@ -1189,15 +1188,11 @@ def search_passages(
             # exclusive again. This also covers a match inside one ligature.
             idx -= bisect_right(extras, idx)
             match_end -= bisect_right(extras, match_end - 1)
-        excerpt_start = max(0, idx - half)
-        excerpt_end = min(len(content), match_end + half)
-        # Keep excerpt within passage_chars budget centered on the match.
-        if excerpt_end - excerpt_start > passage_chars:
-            overflow = excerpt_end - excerpt_start - passage_chars
-            left_cut = overflow // 2
-            right_cut = overflow - left_cut
-            excerpt_start += left_cut
-            excerpt_end -= right_cut
+        # Center before clipping to the paper edges so a missing margin
+        # never trims the match itself. A negative budget crops an oversized match.
+        context_chars = passage_chars - (match_end - idx)
+        excerpt_start = max(0, idx - (context_chars + 1) // 2)
+        excerpt_end = min(len(content), match_end + context_chars // 2)
 
         section = _section_for_offset(sections, idx)
         excerpt = content[excerpt_start:excerpt_end]

@@ -246,6 +246,20 @@ def test_search_passages_uses_original_unicode_offsets(query, expected):
     assert expected in passage["excerpt"]
 
 
+@pytest.mark.parametrize(("prefix", "suffix"), [("", "x" * 80), ("x" * 80, "")])
+def test_search_passages_keeps_match_at_paper_boundary(prefix, suffix):
+    title = (
+        "Observing the effects of rainfall on grassland species over several seasons"
+    )
+    md = prefix + title + suffix
+    (passage,) = search_passages(
+        md, [], title, max_passages=1, passage_chars=len(title)
+    )
+    assert passage["excerpt"] == title
+    assert passage["start"] == passage["match_start"] == len(prefix)
+    assert passage["end"] == passage["match_end"] == len(prefix) + len(title)
+
+
 def test_search_passages_dedupes_overlapping_windows():
     """Nearby repeats of the same term must not flood max_passages."""
     # Cluster "routing" hits ~100 chars apart in one section (repro pattern).
