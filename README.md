@@ -203,6 +203,8 @@ The server currently exposes 19 tools.
 | `semantic_search` | Search downloaded papers by semantic similarity | Requires `[pro]` |
 | `reindex` | Rebuild the local semantic index | Requires `[pro]` |
 
+For `search_paper_text`, `passage_chars` limits each excerpt. A match that fits within this limit appears in full, even at the start or end of a paper. For longer matches, call `read_paper` with `start=match_start` and `max_chars=match_end - match_start` to read the full span.
+
 ### Research alerts (`watch_topic`)
 
 Save standing topic watches with `watch_topic`, inspect them with `list_watches`, poll with `check_alerts`, and remove with `unwatch_topic`.
