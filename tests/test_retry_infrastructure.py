@@ -6,6 +6,7 @@ import httpx
 from unittest.mock import AsyncMock, Mock, patch
 from arxiv_mcp_server.arxiv_api import (
     retry_with_backoff,
+    stream_pdf_to_path,
     ArxivTimeoutError,
     ArxivConnectionError,
     ArxivRateLimitError,
@@ -260,6 +261,28 @@ class TestRetryWithBackoff:
         # The backoff logic should have used the Retry-After value
         assert exc_info.value.retry_after_seconds >= 60.0  # at least default
 
+    @pytest.mark.parametrize("status", [429, 503, 406])
+    async def test_budget_buffer_does_not_shorten_retry_after(self, status):
+        request = httpx.Request("GET", "https://example.com")
+        response = httpx.Response(
+            status, request=request, headers={"Retry-After": "20"}
+        )
+        error = httpx.HTTPStatusError("throttled", request=request, response=response)
+        operation = AsyncMock(side_effect=[error, "ok"])
+
+        with (
+            patch("arxiv_mcp_server.arxiv_api.time") as clock,
+            patch("random.random", return_value=0.5),
+            patch("asyncio.sleep") as sleep,
+        ):
+            clock.monotonic.return_value = 0
+            result = await retry_with_backoff(
+                operation, max_retries=1, max_total_time=22
+            )
+
+        assert result == "ok"
+        sleep.assert_awaited_once_with(20)
+
     async def test_does_not_retry_non_retryable_http_errors(self):
         """HTTP errors other than 429/503/406 are not retried."""
         request = httpx.Request("GET", "https://example.com")
@@ -387,3 +410,27 @@ class TestRetryWithBackoff:
         assert exc_info.value.status_code == 429
         assert exc_info.value.retry_after_seconds == 120.0
         assert mock_op.call_count == 1  # Should not retry
+
+
+def test_pdf_budget_buffer_does_not_shorten_retry_after(tmp_path):
+    request = httpx.Request("GET", "https://arxiv.org/pdf/2103.14030.pdf")
+    paper = Mock()
+    paper.get_short_id.return_value = "2103.14030"
+    destination = tmp_path / "paper.pdf"
+
+    with (
+        patch("arxiv_mcp_server.arxiv_api.time") as clock,
+        patch.object(httpx, "Client") as client,
+    ):
+        clock.monotonic.return_value = 0
+        stream = client.return_value.__enter__.return_value.stream.return_value
+        stream.__enter__.side_effect = [
+            httpx.Response(429, request=request, headers={"Retry-After": "20"}),
+            httpx.Response(200, request=request, stream=httpx.ByteStream(b"pdf")),
+        ]
+        stream_pdf_to_path(
+            paper, destination, request_timeout=30, user_agent="test", deadline=22
+        )
+
+    clock.sleep.assert_called_once_with(20)
+    assert destination.read_bytes() == b"pdf"

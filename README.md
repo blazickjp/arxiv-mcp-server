@@ -470,7 +470,7 @@ The server binds to `127.0.0.1` by default and enables MCP DNS-rebinding protect
 | `ARXIV_MAX_RETRIES` | `2` | Maximum retry attempts for transient failures (timeouts, connections, 429, 503) |
 | `ARXIV_HTTP_406_MAX_RETRIES` | `1` | Maximum retry attempts for HTTP 406 (IP-level throttling, use minimal retries) |
 | `ARXIV_INITIAL_BACKOFF` | `2.0` | Initial exponential backoff delay in seconds |
-| `ARXIV_MAX_BACKOFF` | `30` | Maximum backoff delay in seconds (Retry-After can exceed this and causes immediate rate_limited return). Values ≤ 0 fall back to default. |
+| `ARXIV_MAX_BACKOFF` | `30` | Maximum backoff delay in seconds. Retries wait at least `Retry-After` when provided. If it exceeds this limit or leaves no time for another attempt, the server returns `rate_limited` immediately. Values ≤ 0 fall back to default. |
 | `TRANSPORT` | `stdio` | `stdio`, `http`, or `streamable-http` |
 | `HOST` | `127.0.0.1` | HTTP bind host |
 | `PORT` | `8000` | HTTP bind port |
