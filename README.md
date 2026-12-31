@@ -207,6 +207,8 @@ The server currently exposes 19 tools.
 
 Save standing topic watches with `watch_topic`, inspect them with `list_watches`, poll with `check_alerts`, and remove with `unwatch_topic`.
 
+If `has_more` is true, call `check_alerts` again. Each page uses the original watch cutoff so papers with the same publication time can appear on different pages.
+
 When updating an existing watch (same `topic` string):
 
 - **Omit** `categories` → **preserve** the stored category filters (and other fields you leave unchanged).

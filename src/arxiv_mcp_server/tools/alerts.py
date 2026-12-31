@@ -364,9 +364,7 @@ async def handle_check_alerts(arguments: Dict[str, Any]) -> List[types.TextConte
             # day-granular, so bumping last_checked to a paper's published time
             # would re-fetch the same boundary hit at start=0. Paginate with
             # check_start against drain_from instead.
-            drain_from = topic.get("drain_from")
-            if drain_from is None:
-                drain_from = last_checked
+            drain_from = topic.get("drain_from", last_checked)
             check_start = max(0, int(topic.get("check_start") or 0))
 
             # Oldest-first so start offsets walk forward through the window.
@@ -383,7 +381,7 @@ async def handle_check_alerts(arguments: Dict[str, Any]) -> List[types.TextConte
             new_papers = [
                 paper
                 for paper in search_results
-                if _is_new_paper(paper.get("published", ""), last_checked)
+                if _is_new_paper(paper.get("published", ""), drain_from)
             ]
 
             has_more = _page_is_truncated(
