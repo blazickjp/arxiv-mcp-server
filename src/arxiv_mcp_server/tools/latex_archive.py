@@ -349,6 +349,8 @@ def _safe_member_candidate(*parts: str) -> str | None:
         return None
     if any(part in {"", ".", ".."} for part in candidate.split("/")):
         return None
-    if not PurePosixPath(candidate).suffix:
+    # Only TeX files are extracted. A dot in the file name does not mean the
+    # .tex extension was given, as in \input{01.intro}.
+    if not candidate.lower().endswith(".tex"):
         candidate += ".tex"
     return candidate
