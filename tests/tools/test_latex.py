@@ -648,6 +648,39 @@ Method text.
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["input", "include"])
+async def test_latex_preserves_group_after_single_argument_include(
+    monkeypatch, tmp_path, command
+):
+    following = r"{\small The confidence intervals are shown in parentheses.}"
+    source = (
+        "\\documentclass{article}\n"
+        "\\import{chapters/}{intro}\n"
+        f"\\{command}{{results}}\n"
+        f"{following}\n"
+    )
+    archive = _tar_bytes(
+        {
+            "main.tex": source.encode(),
+            "chapters/intro.tex": b"\\section{Intro}",
+            "results.tex": b"\\section{Results}",
+        }
+    )
+    monkeypatch.setattr(latex, "_cache_path", lambda paper_id: tmp_path / paper_id)
+    monkeypatch.setattr(latex, "_download_source_archive", lambda _paper_id: archive)
+
+    payload = _payload(await latex.handle_get_paper_latex({"paper_id": "2401.00001"}))
+
+    assert payload["status"] == "success"
+    assert payload["content"] == (
+        "\\documentclass{article}\n"
+        "\\section{Intro}\n"
+        "\\section{Results}\n"
+        f"{following}\n"
+    )
+
+
+@pytest.mark.asyncio
 async def test_list_latex_sections_is_paginated_and_bounded(monkeypatch):
     source = "\n".join(f"\\section{{Section {index}}}\nText" for index in range(6))
     monkeypatch.setattr(
