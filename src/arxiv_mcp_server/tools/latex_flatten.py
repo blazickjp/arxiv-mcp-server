@@ -369,6 +369,10 @@ def _flatten_source_with_unmatched(
             arg1 = match.group("arg1")
             arg2 = match.group("arg2")
             kind = _TWO_ARG_IMPORT_KIND.get(command)
+            end = match.end()
+            if kind is None:
+                # \input and \include take one argument. A following group is content.
+                end = match.end("arg1") + 1
             target_dirs = input_dirs
             if kind is None:
                 target = _resolve_include(
@@ -384,10 +388,10 @@ def _flatten_source_with_unmatched(
             if target is not None and target in files and target not in stack:
                 expand(target, (*stack, target), depth + 1, macros, target_dirs)
             else:
-                snippet = re.sub(r"\s+", " ", match.group(0)).strip()
+                snippet = re.sub(r"\s+", " ", masked[match.start() : end]).strip()
                 if snippet and snippet not in unmatched:
                     unmatched.append(snippet)
-            cursor = match.end()
+            cursor = end
         emit(text[cursor:])
 
     expand(main_file, (main_file,), 0, inherited, (main_dir,))
