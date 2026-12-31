@@ -155,3 +155,11 @@ async def test_tools_list_serialized_size_snapshot():
     # and latex return_full_text schema parity (#256) on top of the #131 shrink.
     assert total_chars < 18000
     assert len(search.description) < 1500
+
+
+async def test_search_paper_text_description_points_to_search_papers():
+    """The two names are easily confused; this one only looks inside a paper."""
+    tools = {tool.name: tool for tool in await list_tools()}
+    desc = tools["search_paper_text"].description
+    assert "inside one downloaded paper" in desc
+    assert "search_papers" in desc

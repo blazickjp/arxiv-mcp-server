@@ -1272,8 +1272,9 @@ search_text_tool = types.Tool(
     name="search_paper_text",
     annotations=ToolAnnotations(readOnlyHint=True),
     description=(
-        "Search a downloaded paper for bounded matching passages with "
-        "section/source offsets. Suppresses high-overlap near-duplicates and "
+        "Search inside one downloaded paper for bounded matching passages with "
+        "section/source offsets. Does not find papers; use search_papers for that. "
+        "Suppresses high-overlap near-duplicates and "
         "prefers section-diverse hits. Lightweight substring search; no Torch."
     ),
     inputSchema={
