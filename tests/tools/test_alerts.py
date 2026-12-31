@@ -556,8 +556,16 @@ async def test_check_alerts_truncated_page_continues_draining(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "initial_check, next_published",
+    [
+        ("2024-01-01T00:00:00+00:00", "2024-01-01T05:00:00Z"),
+        ("2024-01-01T00:00:00+00:00", "2024-01-01T02:03:35Z"),
+        (None, "2024-01-01T02:03:35Z"),
+    ],
+)
 async def test_check_alerts_boundary_hit_does_not_stick_empty_has_more(
-    monkeypatch, alerts_test_env
+    monkeypatch, alerts_test_env, initial_check, next_published
 ):
     """Regression #217 live FAIL: Atom re-returns the watermark paper; must still progress.
 
@@ -582,7 +590,7 @@ async def test_check_alerts_boundary_hit_does_not_stick_empty_has_more(
         "authors": ["B"],
         "abstract": "y",
         "categories": ["cs.LG"],
-        "published": "2024-01-01T05:00:00Z",
+        "published": next_published,
         "url": "https://arxiv.org/pdf/2401.00634",
         "resource_uri": "arxiv://2401.00634",
     }
@@ -602,7 +610,7 @@ async def test_check_alerts_boundary_hit_does_not_stick_empty_has_more(
         {"topic": 'ti:"neural" AND cat:cs.LG', "max_results": 1}
     )
     payload = alerts_module._load_watches()
-    payload["topics"][0]["last_checked"] = "2024-01-01T00:00:00+00:00"
+    payload["topics"][0]["last_checked"] = initial_check
     alerts_module._save_watches(payload)
 
     call0 = json.loads(
@@ -638,6 +646,7 @@ async def test_check_alerts_boundary_hit_does_not_stick_empty_has_more(
     assert "check_start" not in stored1
     assert "drain_from" not in stored1
     assert [s["start"] for s in seen] == [0, 1]
+    assert [s["date_from"] for s in seen] == [initial_check, initial_check]
 
 
 @pytest.mark.asyncio
