@@ -40,7 +40,7 @@ Add this stdio configuration to clients that accept the `mcpServers` JSON shape,
 }
 ```
 
-The default paper directory is `~/.arxiv-mcp-server/papers`. To choose another directory, append `"--storage-path", "/absolute/path/to/papers"` to `args`.
+The server uses `~/.arxiv-mcp-server/papers` by default, including when installed through the MCP Registry. To choose another directory, append `"--storage-path", "/absolute/path/to/papers"` to `args`.
 
 The supported package is published on PyPI as `arxiv-mcp-server==0.8.5`. An unrelated npm package uses the same name, so do not install this server with npm, pnpm, or `npx arxiv-mcp-server`.
 

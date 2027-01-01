@@ -93,6 +93,18 @@ def test_release_metadata_and_arxiv_dependency_are_synchronized():
     assert arxiv_requirement == "arxiv>=2.1.0"
 
 
+def test_registry_leaves_paper_storage_to_the_server():
+    server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    package = next(p for p in server["packages"] if p["registryType"] == "pypi")
+
+    assert "--storage-path" not in {
+        arg.get("name") for arg in package.get("packageArguments", [])
+    }
+    assert "ARXIV_STORAGE_PATH" not in {
+        var["name"] for var in package.get("environmentVariables", [])
+    }
+
+
 def test_mcp_dependency_excludes_incompatible_major_release():
     """mcp 2.0.0 removed the low-level ``Server`` registration decorators.
 
