@@ -19,22 +19,6 @@
       },
       "runtimeArguments": [
         { "type": "positional", "value": "arxiv-mcp-server" }
-      ],
-      "packageArguments": [
-        {
-          "type": "named",
-          "name": "--storage-path",
-          "value": "${ARXIV_STORAGE_PATH}",
-          "description": "Directory for storing downloaded papers. Defaults to ~/.arxiv-mcp-server/papers."
-        }
-      ],
-      "environmentVariables": [
-        {
-          "name": "ARXIV_STORAGE_PATH",
-          "description": "Optional path for storing downloaded papers locally.",
-          "isRequired": false,
-          "isSecret": false
-        }
       ]
     }
   ]
