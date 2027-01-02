@@ -832,3 +832,28 @@ async def test_latex_get_section_paper_id_normalize_matrix(
     assert payload["status"] == "success"
     assert payload["paper_id"] == expected
     assert recorded == [expected]
+
+
+def test_flatten_bare_input_without_braces():
+    """TeX-style \\input filename without braces is flattened and tracked."""
+    from arxiv_mcp_server.tools.latex_flatten import (
+        _flatten_source_with_unmatched,
+        _parse_sections,
+    )
+
+    files = {
+        "main.tex": (
+            r"\documentclass{article}\begin{document}"
+            r"\input intro" + "\n"
+            r"\input sections/methods.tex% trailing comment" + "\n"
+            r"\input missing_file" + "\n"
+            r"\section{End}\end{document}"
+        ),
+        "intro.tex": r"\section{Introduction} text",
+        "sections/methods.tex": r"\section{Methods} details",
+    }
+    text, _, unmatched = _flatten_source_with_unmatched(files)
+    titles = [section.title for section in _parse_sections(text)]
+
+    assert titles == ["Introduction", "Methods", "End"]
+    assert unmatched == (r"\input missing_file",)
