@@ -246,6 +246,20 @@ def test_search_passages_uses_original_unicode_offsets(query, expected):
     assert expected in passage["excerpt"]
 
 
+@pytest.mark.parametrize(("prefix", "suffix"), [("", "x" * 80), ("x" * 80, "")])
+def test_search_passages_keeps_match_at_paper_boundary(prefix, suffix):
+    title = (
+        "Observing the effects of rainfall on grassland species over several seasons"
+    )
+    md = prefix + title + suffix
+    (passage,) = search_passages(
+        md, [], title, max_passages=1, passage_chars=len(title)
+    )
+    assert passage["excerpt"] == title
+    assert passage["start"] == passage["match_start"] == len(prefix)
+    assert passage["end"] == passage["match_end"] == len(prefix) + len(title)
+
+
 def test_search_passages_dedupes_overlapping_windows():
     """Nearby repeats of the same term must not flood max_passages."""
     # Cluster "routing" hits ~100 chars apart in one section (repro pattern).
@@ -3139,3 +3153,69 @@ def test_lowercase_connective_does_not_relax_post_reference_guards(noise):
         "References",
         "Appendix C Valid Title",
     ]
+
+
+@pytest.mark.parametrize("prefix", ["", "## "])
+@pytest.mark.asyncio
+async def test_pdf_lettered_appendices_after_references(patch_storage, prefix):
+    """1611.03530v1 ends at D; v2 adds E. PDF converters may emit ATX or plain lines."""
+    titles = [
+        "A EXPERIMENTAL SETUP",
+        "B DETAILED RESULTS ON IMAGENET",
+        "C PROOF OF THEOREM 1",
+        "D RESULTS OF IMPLICIT REGULARIZATION FOR LINEAR MODELS",
+        "E FITTING RANDOM LABELS WITH EXPLICIT REGULARIZATION",
+    ]
+    md = f"{prefix}REFERENCES\n\nG Cybenko. Approximation by superposition.\n\n"
+    md += "A SURVEY OF METHODS\n\n"
+    for title in titles[:-1]:
+        # Some PDF conversions omit the Markdown marker only on C.
+        marker = "" if title.startswith("C ") else prefix
+        md += f"{marker}{title}\n\nAppendix body.\n\n"
+    v1 = parse_markdown_sections(md)
+    assert [s.title for s in v1] == ["REFERENCES"] + [
+        f"Appendix {title}" for title in titles[:-1]
+    ]
+    assert all(s.level == 1 for s in v1[1:])
+    assert v1[0].end == md.index(prefix + titles[0])
+    assert v1[-1].end == len(md)
+
+    md += f"{prefix}{titles[-1]}\n\nAugmentation [2] 99.28%\n"
+    _write_paper(patch_storage, "1611.03530", md, version="v2")
+    args = {"paper_id": "1611.03530v2"}
+    sections = json.loads((await handle_get_paper_outline(args))[0].text)["sections"]
+    appendix = sections[-1]
+    assert appendix["title"] == f"Appendix {titles[-1]}"
+    assert sections[-2]["end"] == appendix["start"] == md.index(prefix + titles[-1])
+    for selector in (
+        appendix["id"],
+        appendix["title"],
+        titles[-1],
+        titles[-1][2:].lower(),
+    ):
+        response = await handle_read_paper_section({**args, "section_id": selector})
+        result = json.loads(response[0].text)
+        assert result["section"]["id"] == appendix["id"]
+        assert "99.28%" in result["content"]
+
+    search = await handle_search_paper_text({**args, "query": "99.28%"})
+    (passage,) = json.loads(search[0].text)["passages"]
+    assert passage["section_title"] == appendix["title"]
+    assert passage["section_id"] == appendix["id"]
+
+
+@pytest.mark.parametrize("prefix", ["", "## "])
+def test_pdf_lettered_appendix_rejects_reference_noise(prefix):
+    noise = [
+        "G CYBENKO",
+        "A J SMITH",
+        "A. AUTHOR NAME",
+        "A Bibliography Title",
+        "a LOWERCASE LETTER",
+        "A TABLE 2",
+        "A VENUE NAME 2023",
+        "B WEB OF LIES",
+        "A SURVEY OF METHODS",
+    ]
+    md = "References\n\n" + "\n\n".join(prefix + line for line in noise)
+    assert [s.title for s in parse_markdown_sections(md)] == ["References"]

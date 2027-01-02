@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import tempfile
 import threading
@@ -62,7 +63,7 @@ settings = Settings()
 
 DEFAULT_MAX_SECTIONS = 100
 MAX_RETURNED_SECTIONS = 200
-CACHE_FORMAT_VERSION = 3
+CACHE_FORMAT_VERSION = 4
 MAX_PAPER_ID_CHARS = 40
 MAX_SECTION_ID_CHARS = 200
 DEFAULT_MAX_CHARS = 12_000
@@ -127,11 +128,13 @@ class LatexSource:
     unmatched_includes: tuple[str, ...] = ()
 
 
-def _error(message: str, paper_id: str | None = None) -> list[types.TextContent]:
+def _error(
+    message: str, paper_id: str | None = None, source: LatexSource | None = None
+) -> list[types.TextContent]:
     payload: dict[str, Any] = {"status": "error", "message": message}
     if paper_id:
         payload["paper_id"] = paper_id
-    return [types.TextContent(type="text", text=json.dumps(payload, indent=2))]
+    return _source_response(payload, source)
 
 
 def _normalized_paper_id(arguments: dict[str, Any]) -> str | None:
@@ -333,14 +336,28 @@ get_paper_latex_section_tool = types.Tool(
 
 
 def _empty_outline_message(source: LatexSource) -> str:
-    message = (
-        "LaTeX outline is empty; include/import commands did not resolve "
-        "to section headings. Use read_paper or HTML instead."
-    )
+    message = "LaTeX outline is empty."
     if source.unmatched_includes:
         shown = ", ".join(source.unmatched_includes[:MAX_REPORTED_UNMATCHED])
-        message += f" Unresolved include commands: {shown}."
-    return message
+        message += f" These include/import commands did not resolve: {shown}."
+    elif re.search(r"\\includepdf\b", _mask_tex_comments(source.content)):
+        return (
+            message + " The LaTeX source includes a PDF rather than section headings. "
+            "With arxiv-mcp-server[pdf] installed, call download_paper for the same "
+            "revision, then read_paper."
+        )
+    return message + " Use read_paper or HTML instead."
+
+
+def _source_response(
+    payload: dict[str, Any], source: LatexSource | None
+) -> list[types.TextContent]:
+    if source and source.unmatched_includes:
+        payload["content_warning"] = LATEX_CONTENT_WARNING.rstrip()
+        payload["unmatched_includes"] = source.unmatched_includes[
+            :MAX_REPORTED_UNMATCHED
+        ]
+    return [types.TextContent(type="text", text=json.dumps(payload, indent=2))]
 
 
 async def handle_get_paper_latex(
@@ -363,7 +380,7 @@ async def handle_get_paper_latex(
             _bounded_arguments(arguments),
             LATEX_CONTENT_WARNING,
         )
-        return [types.TextContent(type="text", text=json.dumps(payload, indent=2))]
+        return _source_response(payload, source)
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         # Handle rate limiting (406/429/503)
@@ -423,7 +440,7 @@ async def handle_list_paper_latex_sections(
         source = await asyncio.to_thread(_load_source, paper_id)
         sections = _parse_sections(source.content)
         if not sections:
-            return _error(_empty_outline_message(source), paper_id)
+            return _error(_empty_outline_message(source), paper_id, source)
         try:
             start = max(0, int(arguments.get("start", 0)))
         except (TypeError, ValueError):
@@ -451,7 +468,7 @@ async def handle_list_paper_latex_sections(
                 for item in page
             ],
         }
-        return [types.TextContent(type="text", text=json.dumps(payload, indent=2))]
+        return _source_response(payload, source)
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         # Handle rate limiting (406/429/503)
@@ -513,12 +530,15 @@ async def handle_get_paper_latex_section(
     try:
         source = await asyncio.to_thread(_load_source, paper_id)
         sections = _parse_sections(source.content)
+        if not sections:
+            return _error(_empty_outline_message(source), paper_id, source)
         macros = _collect_macros(source.content, _mask_tex_comments(source.content))
         section = _find_section(sections, section_id, macros)
         if section is None:
             return _error(
                 f"LaTeX section {section_id!r} not found; call list_paper_latex_sections first",
                 paper_id,
+                source,
             )
         content = source.content[section.start : section.end].rstrip()
         payload: dict[str, Any] = {
@@ -536,7 +556,7 @@ async def handle_get_paper_latex_section(
             _bounded_arguments(arguments),
             LATEX_CONTENT_WARNING,
         )
-        return [types.TextContent(type="text", text=json.dumps(payload, indent=2))]
+        return _source_response(payload, source)
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         # Handle rate limiting (406/429/503)
