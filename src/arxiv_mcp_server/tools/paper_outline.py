@@ -27,7 +27,12 @@ from .arxiv_ids import (
     normalize_arxiv_id,
     parse_arxiv_id,
 )
-from .content import add_content_payload, CONTENT_WARNING
+from .content import (
+    add_content_payload,
+    CONTENT_WARNING,
+    is_pdf_pointer,
+    PDF_POINTER_HINT,
+)
 from .cache_lock import CACHE_LOCK
 from .list_papers import _sidecar_arxiv_version, resolve_stored_stem
 
@@ -1033,6 +1038,8 @@ def _load_paper(
         content = Path(
             settings.STORAGE_PATH, f"{filesystem_arxiv_stem(resolved)}.md"
         ).read_text(encoding="utf-8")
+        if is_pdf_pointer(content):
+            return _error(PDF_POINTER_HINT, paper_id)
         bare = bare_arxiv_id(resolved)
         version = _sidecar_arxiv_version(
             resolved, Path(settings.STORAGE_PATH)

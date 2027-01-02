@@ -1,5 +1,6 @@
 """Helpers for returning large paper content safely."""
 
+import re
 from typing import Any
 
 # Default chunk size for download_paper / read_paper when max_chars is omitted.
@@ -20,6 +21,25 @@ _CONTINUATION_INSTRUCTION = (
     "(and optionally max_chars) to retrieve the next chunk, "
     "or pass return_full_text=true for the entire remaining paper."
 )
+
+
+PDF_POINTER_HINT = (
+    "Cached HTML contains only a PDF pointer, not the paper. "
+    "Call download_paper again with the same paper_id and the "
+    "arxiv-mcp-server[pdf] extra installed."
+)
+
+
+def is_pdf_pointer(text: str) -> bool:
+    """Match only a complete LaTeXML PDF inclusion notice (e.g. 1611.03530)."""
+    return (
+        re.fullmatch(
+            r"\s*See\s+pages\s+1\s*-\s*last\s+of\s+\S[^\r\n]*\.pdf\s*",
+            text,
+            re.IGNORECASE,
+        )
+        is not None
+    )
 
 
 def _coerce_nonnegative_int(value: Any, default: int) -> int:

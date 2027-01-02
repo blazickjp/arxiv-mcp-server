@@ -18,10 +18,13 @@ MAX_SECTION_COUNT = 10_000
 MAX_SECTION_TITLE_CHARS = 200
 MAX_MACRO_ROUNDS = 8
 
+# Match only the arguments each command takes. A group after a single
+# argument may itself contain another input and must stay visible to finditer.
 _INCLUDE_RE = re.compile(
-    r"\\(?P<cmd>subimport|subinputfrom|subincludefrom|import|inputfrom|"
-    r"includefrom|input|include)\s*\{(?P<arg1>[^{}]*)\}"
-    r"(?:\s*\{(?P<arg2>[^{}]+)\})?"
+    r"\\(?:input|include)\s*\{(?P<path>[^{}]*)\}"
+    r"|\\input[ \t]+(?P<bare>[^\s{}\\%]+)"
+    r"|\\(?P<cmd>subimport|subinputfrom|subincludefrom|import|inputfrom|"
+    r"includefrom)\s*\{(?P<arg1>[^{}]*)\}(?:\s*\{(?P<arg2>[^{}]+)\})?"
 )
 # Match short titles with brace groups. Possessive repeats prevent backtracking.
 _SHORT_TITLE = r"(?:\[(?:[^\[\]{}]++|\{(?:[^{}]++|\{[^{}]*+\})*+\})*+\]\s*+)?"
@@ -372,7 +375,10 @@ def _flatten_source_with_unmatched(
             target_dirs = input_dirs
             if kind is None:
                 target = _resolve_include(
-                    name, arg1, files=files, input_dirs=input_dirs
+                    name,
+                    match.group("bare") or match.group("path"),
+                    files=files,
+                    input_dirs=input_dirs,
                 )
             elif arg2 is None:
                 target = None
@@ -383,8 +389,8 @@ def _flatten_source_with_unmatched(
                     target_dirs = (posixpath.dirname(target), main_dir)
             if target is not None and target in files and target not in stack:
                 expand(target, (*stack, target), depth + 1, macros, target_dirs)
-            else:
-                snippet = re.sub(r"\s+", " ", match.group(0)).strip()
+            elif len(unmatched) < 32:
+                snippet = re.sub(r"\s+", " ", match.group(0)).strip()[:300]
                 if snippet and snippet not in unmatched:
                     unmatched.append(snippet)
             cursor = match.end()

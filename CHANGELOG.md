@@ -5,6 +5,14 @@ All notable changes to arxiv-mcp-server will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.6] - Unreleased
+
+### Fixed
+
+- Fall back to the requested PDF instead of saving a link as the paper. Detect old pointer-only caches on local reads and explain how to recover.
+- Expand brace-free LaTeX `\input` paths, preserve following groups and resolve dotted filenames. Report unresolved includes even for partial outlines and refresh older source caches (#333, #334, #338, #341).
+- Use the server’s default paper directory for registry installs. Remove the duplicate package argument and literal storage placeholder; explicit `--storage-path` overrides still work (#339, #340).
+
 ## [0.8.5] - 2026-12-29
 
 ### Fixed

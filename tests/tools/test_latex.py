@@ -648,6 +648,78 @@ Method text.
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"\input{01.intro}",
+        r"\include{01.intro}",
+        r"\import{chapters/}{01.intro}",
+        r"\subimport{chapters/}{01.intro}",
+        r"\input{chapters/01.intro.tex}",
+    ],
+)
+async def test_latex_resolves_includes_with_dots_in_file_name(
+    monkeypatch, tmp_path, command
+):
+    location = (
+        "01.intro.tex"
+        if command in (r"\input{01.intro}", r"\include{01.intro}")
+        else "chapters/01.intro.tex"
+    )
+    archive = _tar_bytes(
+        {
+            "main.tex": f"\\documentclass{{article}}\n{command}\n".encode(),
+            location: b"\\section{Introduction}\nIntro text.",
+        }
+    )
+    monkeypatch.setattr(latex, "_cache_path", lambda paper_id: tmp_path / paper_id)
+    monkeypatch.setattr(latex, "_download_source_archive", lambda _paper_id: archive)
+
+    arguments = {"paper_id": "2401.00001"}
+    payload = _payload(await latex.handle_get_paper_latex(arguments))
+    listed = _payload(await latex.handle_list_paper_latex_sections(arguments))
+
+    assert (
+        payload["content"]
+        == "\\documentclass{article}\n\\section{Introduction}\nIntro text.\n"
+    )
+    assert listed["sections"] == [{"id": "1", "level": 1, "title": "Introduction"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["input", "include"])
+async def test_latex_preserves_group_after_single_argument_include(
+    monkeypatch, tmp_path, command
+):
+    following = r"{\small The confidence intervals are shown in parentheses.}"
+    source = (
+        "\\documentclass{article}\n"
+        "\\import{chapters/}{intro}\n"
+        f"\\{command}{{results}}\n"
+        f"{following}\n"
+    )
+    archive = _tar_bytes(
+        {
+            "main.tex": source.encode(),
+            "chapters/intro.tex": b"\\section{Intro}",
+            "results.tex": b"\\section{Results}",
+        }
+    )
+    monkeypatch.setattr(latex, "_cache_path", lambda paper_id: tmp_path / paper_id)
+    monkeypatch.setattr(latex, "_download_source_archive", lambda _paper_id: archive)
+
+    payload = _payload(await latex.handle_get_paper_latex({"paper_id": "2401.00001"}))
+
+    assert payload["status"] == "success"
+    assert payload["content"] == (
+        "\\documentclass{article}\n"
+        "\\section{Intro}\n"
+        "\\section{Results}\n"
+        f"{following}\n"
+    )
+
+
+@pytest.mark.asyncio
 async def test_list_latex_sections_is_paginated_and_bounded(monkeypatch):
     source = "\n".join(f"\\section{{Section {index}}}\nText" for index in range(6))
     monkeypatch.setattr(
@@ -832,3 +904,108 @@ async def test_latex_get_section_paper_id_normalize_matrix(
     assert payload["status"] == "success"
     assert payload["paper_id"] == expected
     assert recorded == [expected]
+
+
+@pytest.mark.asyncio
+async def test_bare_inputs_and_partial_outline_survive_cache_refresh(
+    monkeypatch, tmp_path
+):
+    archive = _tar_bytes(
+        {
+            "main.tex": rb"""\documentclass{article}
+\input{a}{\input sections/01.intro }
+\input end.tex% \input ignored
+\input missing
+\input missing
+""",
+            "a.tex": rb"\section{Start}",
+            "sections/01.intro.tex": rb"\section{Introduction} Intro text.",
+            "end.tex": rb"\section{End}",
+        }
+    )
+    cache = tmp_path / "paper.json"
+    monkeypatch.setattr(latex, "_cache_path", lambda _: cache)
+    cache.write_text(
+        json.dumps(
+            {
+                "cache_format": 3,
+                "content": r"\section{Start}\input sections/01.intro",
+                "main_file": "main.tex",
+                "source_files": 3,
+            }
+        )
+    )
+    download = MagicMock(return_value=archive)
+    monkeypatch.setattr(latex, "_download_source_archive", download)
+    args = {"paper_id": "2401.00001"}
+    outline = _payload(await latex.handle_list_paper_latex_sections(args))
+    assert [item["title"] for item in outline["sections"]] == [
+        "Start",
+        "Introduction",
+        "End",
+    ]
+    section = _payload(
+        await latex.handle_get_paper_latex_section({**args, "section_id": "2"})
+    )
+    assert "Intro text." in section["content"]
+    full = _payload(await latex.handle_get_paper_latex(args))
+    assert r"{\section{Introduction} Intro text. }" in full["content"]
+    missing = _payload(
+        await latex.handle_get_paper_latex_section({**args, "section_id": "99"})
+    )
+    assert missing["status"] == "error"
+    for result in (outline, section, full, missing):
+        assert "UNTRUSTED" in result["content_warning"]
+        assert result["unmatched_includes"] == [r"\input missing"]
+    download.assert_called_once_with(args["paper_id"])
+    assert json.loads(cache.read_text())["cache_format"] == latex.CACHE_FORMAT_VERSION
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pdf", [True, False])
+async def test_empty_outline_does_not_imply_failed_imports(monkeypatch, pdf):
+    source = r"\includepdf[pages=1-last]{paper.pdf}"
+    if not pdf:
+        source = "% " + source
+    monkeypatch.setattr(
+        latex, "_load_source", lambda _: latex.LatexSource(source, "wrapper.tex", 1)
+    )
+    args = {"paper_id": "1611.03530v2", "section_id": "1"}
+    for handler in (
+        latex.handle_list_paper_latex_sections,
+        latex.handle_get_paper_latex_section,
+    ):
+        result = _payload(await handler(args))
+        assert result["status"] == "error"
+        assert ("PDF" in result["message"]) == pdf
+        assert "did not resolve" not in result["message"]
+        assert "read_paper" in result["message"]
+        if pdf:
+            assert "download_paper" in result["message"]
+            assert "[pdf]" in result["message"]
+            assert "HTML" not in result["message"]
+
+
+def test_flatten_bare_input_without_braces():
+    """TeX-style \\input filename without braces is flattened and tracked."""
+    from arxiv_mcp_server.tools.latex_flatten import (
+        _flatten_source_with_unmatched,
+        _parse_sections,
+    )
+
+    files = {
+        "main.tex": (
+            r"\documentclass{article}\begin{document}"
+            r"\input intro" + "\n"
+            r"\input sections/methods.tex% trailing comment" + "\n"
+            r"\input missing_file" + "\n"
+            r"\section{End}\end{document}"
+        ),
+        "intro.tex": r"\section{Introduction} text",
+        "sections/methods.tex": r"\section{Methods} details",
+    }
+    text, _, unmatched = _flatten_source_with_unmatched(files)
+    titles = [section.title for section in _parse_sections(text)]
+
+    assert titles == ["Introduction", "Methods", "End"]
+    assert unmatched == (r"\input missing_file",)

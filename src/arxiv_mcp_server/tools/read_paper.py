@@ -13,7 +13,12 @@ from .arxiv_ids import (
     normalize_arxiv_id,
     parse_arxiv_id,
 )
-from .content import add_content_payload, CONTENT_WARNING
+from .content import (
+    add_content_payload,
+    CONTENT_WARNING,
+    is_pdf_pointer,
+    PDF_POINTER_HINT,
+)
 from .cache_lock import CACHE_LOCK
 from .list_papers import (
     _sidecar_arxiv_version,
@@ -130,6 +135,10 @@ async def handle_read_paper(arguments: Dict[str, Any]) -> List[types.TextContent
             content = (storage / f"{filesystem_arxiv_stem(resolved)}.md").read_text(
                 encoding="utf-8"
             )
+
+            if is_pdf_pointer(content):
+                error = {"status": "error", "message": PDF_POINTER_HINT}
+                return [types.TextContent(type="text", text=json.dumps(error))]
 
             bare = bare_arxiv_id(resolved)
             version = _sidecar_arxiv_version(resolved, storage) or arxiv_version_suffix(

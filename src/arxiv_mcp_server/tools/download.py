@@ -24,7 +24,7 @@ from ..arxiv_api import (
     ArxivTimeoutError,
     retry_with_backoff,
 )
-from .content import add_content_payload, CONTENT_WARNING
+from .content import add_content_payload, CONTENT_WARNING, is_pdf_pointer
 from .arxiv_ids import (
     arxiv_version_number,
     arxiv_version_suffix,
@@ -1165,6 +1165,13 @@ def _fetch_pdf_content_unlocked(
         if session and hasattr(session, "close"):
             session.close()
 
+    # The canonical PDF URL uses the API result's short ID, not the query.
+    if (
+        arxiv_version_suffix(paper_id)
+        and paper.get_short_id().lower() != paper_id.lower()
+    ):
+        raise RuntimeError(f"PDF metadata does not match requested revision {paper_id}")
+
     pdf_path = get_paper_path(paper_id, ".pdf")
     _download_arxiv_pdf_to_path(paper, pdf_path, deadline)
 
@@ -1806,6 +1813,10 @@ async def _download_html(
         text = await asyncio.to_thread(_fetch_html_content, paper_id, deadline)
         if text is None:
             return None
+        if is_pdf_pointer(text):
+            # Never follow a filename from the article. Fall back by arXiv ID.
+            logger.info("HTML for %s only points to a PDF; trying PDF", paper_id)
+            return None
         fetched_id = getattr(text, "paper_id", paper_id)
         cached = await asyncio.to_thread(
             _cache_download, fetched_id, md_path, text, deadline
@@ -1875,6 +1886,10 @@ async def handle_download(arguments: Dict[str, Any]) -> List[types.TextContent]:
                     content = get_paper_path(resolved, ".md").read_text(
                         encoding="utf-8"
                     )
+                    if is_pdf_pointer(content):
+                        # Repair the pointer via the normal download path.
+                        resolved = None
+                if resolved:
                     cache_payload = {
                         "status": "success",
                         "message": "Paper already available (returned from cache)",
@@ -1915,6 +1930,14 @@ async def handle_download(arguments: Dict[str, Any]) -> List[types.TextContent]:
                         "requested_version": requested_version,
                     }
                     refuse_payload.update(_response_version_fields(storage_id))
+                    if is_pdf_pointer(content):
+                        refuse_payload["status"] = "error"
+                        refuse_payload["message"] += ". Cached PDF pointer only."
+                        return [
+                            types.TextContent(
+                                type="text", text=json.dumps(refuse_payload)
+                            )
+                        ]
                     payload = add_content_payload(
                         refuse_payload,
                         content,
@@ -1971,9 +1994,10 @@ async def handle_download(arguments: Dict[str, Any]) -> List[types.TextContent]:
                         {
                             "status": "error",
                             "message": (
-                                "HTML version not available and PDF conversion "
+                                "HTML is unavailable or only points to a PDF. PDF conversion "
                                 "requires the pdf extra: "
-                                "pip install arxiv-mcp-server[pdf]"
+                                "pip install arxiv-mcp-server[pdf]\n"
+                                f"Or open https://arxiv.org/pdf/{paper_id}"
                             ),
                         }
                     ),
@@ -1985,6 +2009,8 @@ async def handle_download(arguments: Dict[str, Any]) -> List[types.TextContent]:
             _fetch_pdf_content, paper_id, deadline
         )
 
+        if is_pdf_pointer(markdown):
+            raise ValueError("PDF conversion returned only a pointer, not the paper.")
         pdf_cached = await asyncio.to_thread(
             _cache_download, paper_id, md_path, markdown, deadline, arxiv_result
         )
