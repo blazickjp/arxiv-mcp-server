@@ -22,6 +22,7 @@ _INCLUDE_RE = re.compile(
     r"\\(?P<cmd>subimport|subinputfrom|subincludefrom|import|inputfrom|"
     r"includefrom|input|include)\s*\{(?P<arg1>[^{}]*)\}"
     r"(?:\s*\{(?P<arg2>[^{}]+)\})?"
+    r"|\\(?P<bare_cmd>input)[ \t]+(?P<bare_arg>[^\s{}\\%]+)"
 )
 # Match short titles with brace groups. Possessive repeats prevent backtracking.
 _SHORT_TITLE = r"(?:\[(?:[^\[\]{}]++|\{(?:[^{}]++|\{[^{}]*+\})*+\})*+\]\s*+)?"
@@ -365,8 +366,12 @@ def _flatten_source_with_unmatched(
         cursor = 0
         for match in _INCLUDE_RE.finditer(masked):
             emit(text[cursor : match.start()])
-            command = match.group("cmd")
-            arg1 = match.group("arg1")
+            command = match.group("cmd") or match.group("bare_cmd")
+            arg1 = (
+                match.group("arg1")
+                if match.group("cmd") is not None
+                else match.group("bare_arg")
+            )
             arg2 = match.group("arg2")
             kind = _TWO_ARG_IMPORT_KIND.get(command)
             target_dirs = input_dirs
