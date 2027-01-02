@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep complete search matches at the start and end of a paper when they fit the requested excerpt size (#337).
+- Separate lettered PDF appendices from References in outlines, section reads, and search results.
 - Fall back to the requested PDF instead of saving a link as the paper. Detect old pointer-only caches on local reads and explain how to recover.
 - Expand brace-free LaTeX `\input` paths, preserve following groups and resolve dotted filenames. Report unresolved includes even for partial outlines and refresh older source caches (#333, #334, #338, #341).
 - Use the server’s default paper directory for registry installs. Remove the duplicate package argument and literal storage placeholder; explicit `--storage-path` overrides still work (#339, #340).

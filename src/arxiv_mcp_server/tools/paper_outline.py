@@ -649,6 +649,31 @@ def _is_post_references_accepted(
     return False
 
 
+def _pdf_appendix_headings(lines: list[tuple[int, str]], start: int) -> dict[int, str]:
+    """Find an A, B, ... sequence, with or without Markdown hashes per line."""
+    headings: dict[int, str] = {}
+    letters = "ABCDEFGH"
+    for index in range(start, len(lines)):
+        line = lines[index][1].strip()
+        atx = _ATX_HEADING_RE.match(line)
+        if atx:
+            line = atx.group(2).strip()
+        # Require two uppercase words, not initials or prose. Allow a final
+        # number as in "C PROOF OF THEOREM 1".
+        match = re.fullmatch(r"([A-H])\s+([A-Z]{2,}(?:\s+[A-Z]{2,})+(?:\s+\d+)?)", line)
+        if not match or not _title_looks_like_heading(match[2], line_len=len(line)):
+            continue
+        # "A SURVEY OF ..." alone may be a bibliography entry. Keep only
+        # the last A before B and require both before accepting any heading.
+        if match[1] == "A" and len(headings) == 1:
+            headings.clear()
+        if match[1] == letters[len(headings)]:
+            headings[index] = f"Appendix {match[1]} {match[2]}"
+            if len(headings) == len(letters):
+                break
+    return headings if len(headings) >= 2 else {}
+
+
 def _match_two_line_appendix(
     first_line: str,
     second_line: str,
@@ -795,6 +820,7 @@ def parse_markdown_sections(content: str) -> list[MdSection]:
 
     in_fence = False
     index = 0
+    pdf_appendices: dict[int, str] = {}
     post_references = False  # Track if we're after References/Bibliography
 
     while index < len(lines_meta):
@@ -812,6 +838,8 @@ def parse_markdown_sections(content: str) -> list[MdSection]:
 
         logical = _logical_line(line)
         matched = _match_heading_line(logical)
+        if index in pdf_appendices:
+            matched = (1, pdf_appendices[index])
         consumed = 1
         is_split_numbered = False
         is_two_line_appendix = False
@@ -918,8 +946,9 @@ def parse_markdown_sections(content: str) -> list[MdSection]:
 
             # Enter post-References mode after seeing References/Bibliography
             # ONLY if it was accepted as a real section heading
-            if _is_outline_terminator(title):
+            if not post_references and _is_outline_terminator(title):
                 post_references = True
+                pdf_appendices = _pdf_appendix_headings(lines_meta, index + consumed)
 
             # Track the paper's numbered sections (for sequence validation)
             # Extract the actual section number from inline/split numbered headings
@@ -952,6 +981,20 @@ def parse_markdown_sections(content: str) -> list[MdSection]:
     return sections
 
 
+def _appendix_title_matches(sections: list[MdSection], needle: str) -> list[MdSection]:
+    """Match the bare title or the literal lettered title from a PDF."""
+    matches = []
+    for section in sections:
+        title = re.sub(r"\s+", " ", section.title).casefold()
+        prefix = re.match(r"^(?:appendix [a-h]|[a-h](?:\.\d+)+) ", title)
+        if prefix and needle in (
+            title[prefix.end() :],
+            title.removeprefix("appendix "),
+        ):
+            matches.append(section)
+    return matches
+
+
 def _find_section(sections: list[MdSection], section_id: str) -> MdSection | None:
     needle = section_id.strip()
     if not needle:
@@ -971,35 +1014,8 @@ def _find_section(sections: list[MdSection], section_id: str) -> MdSection | Non
     if len(matches) > 1:
         return None
 
-    # Try matching without "Appendix X " prefix for appendix sections
-    # Allows lookup by bare title: "DPO Implementation Details" matches "Appendix B DPO Implementation Details"
-    appendix_prefix_pattern = re.compile(r"^appendix\s+[a-h]\s+", re.IGNORECASE)
-    bare_matches = []
-    for section in sections:
-        section_title_lower = section.title.casefold()
-        # Check if section title starts with "Appendix X "
-        if appendix_prefix_pattern.match(section_title_lower):
-            # Extract bare title without prefix
-            bare_title = appendix_prefix_pattern.sub("", section_title_lower)
-            bare_title = re.sub(r"\s+", " ", bare_title)
-            if bare_title == title_needle:
-                bare_matches.append(section)
-        # Also try matching without dotted prefix like "A.1 " or "C.2 "
-        dotted_prefix = re.match(r"^[a-h]\.\d+(\.\d+)*\s+", section_title_lower)
-        if dotted_prefix:
-            bare_title = section_title_lower[dotted_prefix.end() :]
-            bare_title = re.sub(r"\s+", " ", bare_title)
-            if bare_title == title_needle:
-                bare_matches.append(section)
-
-    if len(bare_matches) == 1:
-        return bare_matches[0]
-
-    # Multiple bare matches means ambiguous, return None
-    if len(bare_matches) > 1:
-        return None
-
-    return None
+    bare_matches = _appendix_title_matches(sections, title_needle)
+    return bare_matches[0] if len(bare_matches) == 1 else None
 
 
 def _section_for_offset(sections: list[MdSection], offset: int) -> MdSection | None:
@@ -1183,7 +1199,6 @@ def search_passages(
     # Most papers need no coordinate conversion; only index inserted characters.
     extras = _casefold_extra_positions(content) if len(haystack) != len(content) else []
     search_from = 0
-    half = max(32, passage_chars // 2)
 
     while len(candidates) < MAX_PASSAGE_CANDIDATES:
         idx = haystack.find(needle, search_from)
@@ -1196,15 +1211,11 @@ def search_passages(
             # exclusive again. This also covers a match inside one ligature.
             idx -= bisect_right(extras, idx)
             match_end -= bisect_right(extras, match_end - 1)
-        excerpt_start = max(0, idx - half)
-        excerpt_end = min(len(content), match_end + half)
-        # Keep excerpt within passage_chars budget centered on the match.
-        if excerpt_end - excerpt_start > passage_chars:
-            overflow = excerpt_end - excerpt_start - passage_chars
-            left_cut = overflow // 2
-            right_cut = overflow - left_cut
-            excerpt_start += left_cut
-            excerpt_end -= right_cut
+        # Center before clipping to the paper edges so a missing margin
+        # never trims the match itself. A negative budget crops an oversized match.
+        context_chars = passage_chars - (match_end - idx)
+        excerpt_start = max(0, idx - (context_chars + 1) // 2)
+        excerpt_end = min(len(content), match_end + context_chars // 2)
 
         section = _section_for_offset(sections, idx)
         excerpt = content[excerpt_start:excerpt_end]
@@ -1382,24 +1393,9 @@ async def handle_read_paper_section(
                 if re.sub(r"\s+", " ", s.title).casefold() == title_needle
             ]
 
-            # Check for multiple bare title matches (without prefix)
-            appendix_prefix_pattern = re.compile(r"^appendix\s+[a-h]\s+", re.IGNORECASE)
-            bare_matches = []
-            for s in sections:
-                section_title_lower = s.title.casefold()
-                if appendix_prefix_pattern.match(section_title_lower):
-                    bare_title = appendix_prefix_pattern.sub("", section_title_lower)
-                    bare_title = re.sub(r"\s+", " ", bare_title)
-                    if bare_title == title_needle:
-                        bare_matches.append(s)
-                dotted_prefix = re.match(r"^[a-h]\.\d+(\.\d+)*\s+", section_title_lower)
-                if dotted_prefix:
-                    bare_title = section_title_lower[dotted_prefix.end() :]
-                    bare_title = re.sub(r"\s+", " ", bare_title)
-                    if bare_title == title_needle:
-                        bare_matches.append(s)
-
-            candidates = exact_matches or bare_matches
+            candidates = exact_matches or _appendix_title_matches(
+                sections, title_needle
+            )
             if len(candidates) > 1:
                 candidate_list = [f"{s.section_id} ({s.title})" for s in candidates]
                 return _error(

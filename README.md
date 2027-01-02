@@ -203,6 +203,8 @@ The server currently exposes 19 tools.
 | `semantic_search` | Search downloaded papers by semantic similarity | Requires `[pro]` |
 | `reindex` | Rebuild the local semantic index | Requires `[pro]` |
 
+For `search_paper_text`, `passage_chars` limits each excerpt. A match that fits within this limit appears in full, even at the start or end of a paper. For longer matches, call `read_paper` with `start=match_start` and `max_chars=match_end - match_start` to read the full span.
+
 ### Research alerts (`watch_topic`)
 
 Save standing topic watches with `watch_topic`, inspect them with `list_watches`, poll with `check_alerts`, and remove with `unwatch_topic`.
@@ -323,6 +325,8 @@ Or continue from a prior chunk:
 Large-content responses include `content_length`, `returned_chars`, `next_start`, `is_truncated`, and (when truncated) `next_retrieval` with the next-call instruction. Pass `next_start` into the next call's `start` to continue reading. Pass an explicit `max_chars` to override the default chunk size, or `"return_full_text": true` to opt into the previous unbounded full-paper response.
 
 To read by section, use `get_paper_outline` and pass an ID or unique title to `read_paper_section`. In HTML-derived text, a numbered label followed by a comma on the next line stays in the body of its section.
+
+When a converted PDF has lettered appendix headings after References, use the IDs from the current outline rather than the printed page or section numbers. For example, you can read Appendix E of `1611.03530v2` by its title, `Fitting Random Labels with Explicit Regularization`. Cached Markdown does not need a fresh download.
 
 #### Migration notes (bounded content default)
 
